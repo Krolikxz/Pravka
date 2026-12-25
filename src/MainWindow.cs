@@ -138,7 +138,7 @@ namespace Pravka
         internal readonly TextBox Editor;
         internal readonly SoftButton UpdateButton;
         private readonly SoftButton state, check, copy, sample;
-        private readonly Label tip;
+        private readonly Label tip, scope;
         private readonly Settings settings;
         private readonly Action save;
         private readonly string hint;
@@ -166,7 +166,7 @@ namespace Pravka
             Controls.Add(logo);
             Theme.Label(this, "Правка", 77, 9, 98, 36, 18, Theme.Ink, true);
             Theme.Label(this, "v" + Program.Version, 176, 21, 100, 21, 9.5f, Theme.Muted);
-            Theme.Label(this, "Русский язык  ·  Локально", 79, 42, 215, 23, 9.5f, Theme.Muted);
+            scope = Theme.Label(this, "", 79, 42, 238, 23, 9.5f, Theme.Muted);
             state = new SoftButton(this, "", 322, 20, 150, 38, Theme.Pale, Theme.Blue);
             state.Click += delegate { toggle(); };
 
@@ -213,8 +213,14 @@ namespace Pravka
             check.Click += CheckText;
 
             var rules = new Card(this, 20, 326, 452, 267);
-            Theme.Label(rules, "Автоисправление", 17, 10, 255, 32, 12, Theme.Ink, true);
-            var exceptions = new SoftButton(rules, "Исключения", 307, 10, 130, 32, Color.White, Theme.Blue);
+            Theme.Label(rules, "Автоисправление", 17, 10, 174, 32, 12, Theme.Ink, true);
+            var apps = new SoftButton(rules, "Приложения", 195, 10, 124, 32, Theme.Pale, Theme.Blue);
+            apps.Click += delegate
+            {
+                using (var dialog = new AppSelection(settings))
+                    if (dialog.ShowDialog(this) == DialogResult.OK) save();
+            };
+            var exceptions = new SoftButton(rules, "Исключения", 322, 10, 119, 32, Color.White, Theme.Blue);
             exceptions.Click += delegate
             {
                 using (var dialog = new Exclusions(settings))
@@ -264,6 +270,7 @@ namespace Pravka
         public void SetPaused(bool paused)
         {
             this.paused = paused;
+            scope.Text = paused ? "Автозамена на паузе" : settings.Scope;
             state.Text = paused ? "▶  Продолжить" : "Ⅱ  На паузу";
             state.AccessibleName = paused ? "На паузе. Продолжить" : "Автозамена работает. Приостановить";
             state.BackColor = paused ? Theme.Pale : Color.FromArgb(216, 245, 234);

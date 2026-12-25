@@ -10,7 +10,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Правка")]
 [assembly: AssemblyDescription("Автозамена и пунктуация для русского языка")]
 [assembly: AssemblyProduct("Правка")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Pravka
@@ -56,13 +56,15 @@ namespace Pravka
         private static readonly string FileName = Path.Combine(Folder, "settings.ini");
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-        public static Settings Load()
+        public static Settings Load() { return Load(FileName); }
+
+        internal static Settings Load(string file)
         {
             var settings = new Settings();
             try
             {
-                if (!File.Exists(FileName)) return settings;
-                foreach (string line in File.ReadAllLines(FileName, Encoding.UTF8))
+                if (!File.Exists(file)) return settings;
+                foreach (string line in File.ReadAllLines(file, Encoding.UTF8))
                 {
                     int i = line.IndexOf('=');
                     if (i < 0) continue;
@@ -79,6 +81,7 @@ namespace Pravka
                         case "doubleSpace": settings.DoubleSpace = value != "False"; break;
                         case "words": settings.Exceptions = value; break;
                         case "apps": settings.ExcludedApps = value; break;
+                        case "allowedPaths": settings.AllowedApps = value; break;
                     }
                 }
             }
@@ -90,10 +93,16 @@ namespace Pravka
         public static void Save(Settings s)
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllLines(FileName, new[] {
+            Save(s, FileName);
+        }
+
+        internal static void Save(Settings s, string file)
+        {
+            File.WriteAllLines(file, new[] {
                 "spelling=" + s.Spelling, "windows=" + s.Windows, "layout=" + s.Layout, "capitals=" + s.Capitals,
                 "switchToRussian=" + s.SwitchToRussian, "punctuation=" + s.Punctuation, "doubleSpace=" + s.DoubleSpace,
-                "autoUpdates=" + s.AutoUpdates, "words=" + s.Exceptions, "apps=" + s.ExcludedApps
+                "autoUpdates=" + s.AutoUpdates, "words=" + s.Exceptions, "apps=" + s.ExcludedApps,
+                "allowedPaths=" + s.AllowedApps
             }, Encoding.UTF8);
         }
 
@@ -142,8 +151,7 @@ namespace Pravka
 
         public Tray(EventWaitHandle signal, bool previewOnly = false, bool startPaused = false)
         {
-            live = new LiveCorrection(settings, previewOnly);
-            if (startPaused) live.Update(settings, true);
+            live = new LiveCorrection(settings, previewOnly, startPaused);
             messages.Toggle = Toggle;
             hasShortcut = Native.RegisterHotKey(messages.Handle, 1, 0x4003, (int)Keys.F8);
             var open = new ToolStripMenuItem("Открыть Правку", null, delegate { Open(); });
@@ -156,6 +164,14 @@ namespace Pravka
                 catch (Exception) { MessageBox.Show("Не удалось изменить автозапуск.", "Правка"); }
             });
             menu.Items.Add(open);
+            menu.Items.Add("Приложения для автозамены…", null, delegate
+            {
+                using (var dialog = new AppSelection(settings))
+                {
+                    dialog.StartPosition = FormStartPosition.CenterScreen;
+                    if (dialog.ShowDialog() == DialogResult.OK) Save();
+                }
+            });
             menu.Items.Add(pause);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(updateItem);
@@ -183,8 +199,9 @@ namespace Pravka
 
         public void Welcome()
         {
-            tray.ShowBalloonTip(4500, "Правка включена",
-                "Нажмите на значок с галочкой, чтобы проверить текст и настроить автозамену.", ToolTipIcon.Info);
+            tray.ShowBalloonTip(4500, "Правка включена", settings.AllowedApps.Length == 0 ?
+                "Автозамена работает в окне «Правки». В разделе «Приложения» выберите другие редакторы." :
+                "Автозамена работает в выбранных приложениях.", ToolTipIcon.Info);
         }
 
         public void Open()
@@ -210,6 +227,7 @@ namespace Pravka
         private void Save()
         {
             live.Update(settings, live.Paused);
+            RefreshState();
             try { Preferences.Save(settings); }
             catch (Exception)
             {
@@ -227,7 +245,7 @@ namespace Pravka
         private void RefreshState()
         {
             tray.Icon = live.Paused ? paused : normal;
-            tray.Text = "Правка " + Program.Version + (live.Paused ? " · На паузе" : " · Автозамена включена");
+            tray.Text = "Правка " + Program.Version + " · " + (live.Paused ? "На паузе" : settings.Scope);
             pause.Text = live.Paused ? "Продолжить" : "Приостановить";
             if (window != null && !window.IsDisposed) window.SetPaused(live.Paused);
         }

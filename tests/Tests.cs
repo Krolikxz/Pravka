@@ -158,22 +158,51 @@ namespace Pravka
             Equal(true, WindowsSpelling.OneEdit("малоко", "молоко"), "replace");
             Equal(false, WindowsSpelling.OneEdit("малако", "молоко"), "ambiguous");
             Equal(null, Edit.Difference("ух😀 ", "Ах😀 "), "emoji guard");
-            Equal(true, LiveCorrection.Matches("слово ", Boundary.Space), "space");
-            Equal(false, LiveCorrection.Matches("слово ", Boundary.Mark), "non-matching mark");
-            Equal(false, LiveCorrection.Matches("слово", Boundary.Space), "stale key");
-            var before = new Snapshot("Rjhf,km", true, 7, "native");
-            Equal(true, LiveCorrection.AppendedBoundary(before,
-                new Snapshot("Rjhf,km ", true, 8, "native"), Boundary.Space), "delayed space");
-            Equal(false, LiveCorrection.AppendedBoundary(before,
-                new Snapshot("Rjhf,km!", true, 8, "native"), Boundary.Space), "different delimiter");
-            Equal(false, LiveCorrection.AppendedBoundary(before,
-                new Snapshot("Rjhf,km ", true, 9, "native"), Boundary.Space), "caret moved before space");
-            Equal(false, LiveCorrection.AppendedBoundary(before,
-                new Snapshot("Rjhf,kM ", true, 8, "native"), Boundary.Space), "edited before space");
-            Equal(false, LiveCorrection.AppendedBoundary(before, null, Boundary.Space), "lost selection");
-            string full = new string('я', Snapshot.Limit - 1);
-            Equal(true, LiveCorrection.AppendedBoundary(new Snapshot("а" + full, true, Snapshot.Limit, "native"),
-                new Snapshot(full + " ", false, Snapshot.Limit + 1, "native"), Boundary.Space), "rolling suffix");
+            foreach (char c in " \u00a0.,:;!?") Equal(true, LiveCorrection.IsDelimiter(c), "delimiter " + c);
+            foreach (char c in "ABCЯё1\r\n\t-") Equal(false, LiveCorrection.IsDelimiter(c), "not delimiter " + c);
+            Equal(false, LiveCorrection.EndsWord("Rjhf,"), "comma within a layout mistake");
+            Equal(true, LiveCorrection.EndsWord("Rjhf,km "), "layout token complete");
+            Equal(true, LiveCorrection.EndsWord("превет,"), "Russian comma");
+            Equal(true, LiveCorrection.EndsWord("превет!"), "Russian exclamation");
+            var app = new Settings();
+            const string chosen = @"C:\Example\TextEditor.exe";
+            Equal(false, app.Permits(chosen), "opt in first");
+            app.AllowedApps = chosen + @"|C:\Example\Another.exe|C:\Example\keepass.exe";
+            Equal(true, app.Copy().Permits(chosen.ToLowerInvariant()), "permitted path");
+            Equal(false, app.Permits(@"D:\Example\TextEditor.exe"), "different executable");
+            Equal(false, app.Permits("TextEditor.exe"), "bare name");
+            Equal(false, app.Permits(@"C:\Example\keepass.exe"), "blocked by default");
+            app.ExcludedApps = "texteditor";
+            Equal(false, app.Permits(chosen), "exclusions first");
+            Equal(true, app.Permits(@"C:\Example\Another.exe"), "second path");
+            app.AllowedApps = @"C:TextEditor.exe|\TextEditor.exe";
+            app.ExcludedApps = "";
+            Equal(false, app.Permits(@"C:TextEditor.exe"), "drive-relative name");
+            Equal(false, app.Permits(@"\TextEditor.exe"), "root-relative name");
+        }
+
+        private static void ApplicationPreferences()
+        {
+            string file = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllLines(file, new[] { "apps=Example.exe", "layout=False", "words=слово" }, Encoding.UTF8);
+                var previous = Preferences.Load(file);
+                Equal("", previous.AllowedApps, "no permissions inferred from old settings");
+                Equal(true, previous.Excluded("Example"), "legacy exclusion");
+                const string editor = @"C:\Тест = пример\Editor.exe";
+                previous.AllowedApps = editor + @"|C:\Tools\Example.exe";
+                Preferences.Save(previous, file);
+                var loaded = Preferences.Load(file);
+                Equal(true, loaded.Permits(editor), "save full path including equals");
+                Equal(false, loaded.Permits(@"C:\Tools\Example.exe"), "saved exclusion wins");
+                Equal(true, loaded.ProtectedWord("слово"), "word exception preserved");
+                Equal(false, loaded.Layout, "other setting preserved");
+                loaded.AllowedApps = "";
+                Preferences.Save(loaded, file);
+                Equal(false, Preferences.Load(file).Permits(editor), "revoked access stays revoked");
+            }
+            finally { File.Delete(file); }
         }
 
         private static void Switching()
@@ -487,7 +516,13 @@ namespace Pravka
             if (args.Length != 0 && args[0] == "--live") return Interactive.Run();
             if (args.Length != 0 && args[0] == "--switch") return Interactive.SwitchLanguage(false);
             if (args.Length != 0 && args[0] == "--external") return Interactive.SwitchLanguage(true);
-            if (args.Length != 0 && args[0] == "--uia") return Interactive.Accessibility();
+            if (args.Length != 0 && args[0] == "--approved") return Interactive.ApprovedEditor("--external");
+            if (args.Length != 0 && args[0] == "--scope")
+                return Interactive.ApprovedEditor("--fields-editor") | Interactive.ApprovedEditor("--denied-editor");
+            if (args.Length != 0 && args[0] == "--fields-editor") return Interactive.Fields(true);
+            if (args.Length != 0 && args[0] == "--denied-editor") return Interactive.Fields(false);
+            if (args.Length != 0 && args[0] == "--uia") return Interactive.ApprovedEditor("--wpf-editor");
+            if (args.Length != 0 && args[0] == "--wpf-editor") return Interactive.Accessibility();
             if (args.Length != 0 && args[0] == "--tray") return Interactive.TrayCycle();
             if (args.Length != 0 && args[0] == "--github")
             {
@@ -495,6 +530,7 @@ namespace Pravka
                 catch (Exception ex) { Console.WriteLine(ex.GetType().Name + ": " + ex.Message); return 1; }
             }
             Updates();
+            ApplicationPreferences();
             Language();
             Switching();
             LayoutAndCase();
@@ -557,6 +593,7 @@ namespace Pravka
                 var update = new UpdateWindow(logo, true);
                 update.RenderStatus(null, false, false, true, null);
                 Render(update, "Updates");
+                Render(new AppSelection(new Settings()), "Applications");
                 Render(new Exclusions(new Settings()), "Exclusions");
             }
             Console.WriteLine("Checks: " + total + ", failures: " + failures);

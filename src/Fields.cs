@@ -101,21 +101,31 @@ namespace Pravka
         public bool Allowed(Settings settings, int ownPid, IntPtr preview)
         {
             if (Pid == ownPid) return Focus == preview;
-            using (var process = Process.GetProcessById((int)Pid))
+            return AppAllowed(settings, Pid);
+        }
+
+        public static bool AppAllowed(Settings settings, uint pid)
+        {
+            if (String.IsNullOrEmpty(settings.AllowedApps)) return false;
+            using (var process = Process.GetProcessById((int)pid))
             {
-                string name = process.ProcessName;
-                if (settings.Excluded(name)) return false;
-                switch (name.ToLowerInvariant())
-                {
-                    case "credentialuibroker": case "logonui": case "keepass": case "keepassxc":
-                    case "1password": case "bitwarden": case "lastpass": case "dashlane":
-                    case "conhost": case "windowsterminal": case "powershell": case "pwsh":
-                    case "cmd": case "code": case "cursor": case "devenv": case "rider64":
-                    case "mstsc": case "putty": case "searchhost": case "startmenuexperiencehost":
-                        return false;
-                }
+                if (Restricted(process.ProcessName) || settings.Excluded(process.ProcessName)) return false;
+                return settings.Permits(process.MainModule.FileName);
             }
-            return true;
+        }
+
+        internal static bool Restricted(string name)
+        {
+            switch (name.ToLowerInvariant())
+            {
+                case "credentialuibroker": case "logonui": case "keepass": case "keepassxc":
+                case "1password": case "bitwarden": case "lastpass": case "dashlane":
+                case "conhost": case "windowsterminal": case "powershell": case "pwsh":
+                case "cmd": case "code": case "cursor": case "devenv": case "rider64":
+                case "mstsc": case "putty": case "searchhost": case "startmenuexperiencehost":
+                    return true;
+            }
+            return false;
         }
     }
 
@@ -168,11 +178,16 @@ namespace Pravka
             finally { Marshal.FreeHGlobal(memory); }
         }
 
+        internal bool Editable()
+        {
+            return Native.IsWindowUnicode(handle) && Native.IsWindowEnabled(handle) &&
+                (Native.GetWindowLong(handle, -16) & (EsPassword | EsReadOnly | EsNumber)) == 0 &&
+                Message(PasswordChar, 0, IntPtr.Zero) == 0;
+        }
+
         public Snapshot Read()
         {
-            if (!Native.IsWindowUnicode(handle) || !Native.IsWindowEnabled(handle) ||
-                (Native.GetWindowLong(handle, -16) & (EsPassword | EsReadOnly | EsNumber)) != 0 ||
-                Message(PasswordChar, 0, IntPtr.Zero) != 0) return null;
+            if (!Editable()) return null;
             int start, end;
             if (!Selection(out start, out end) || start != end || start == 0) return null;
             int line = (int)Message(LineFromChar, start, IntPtr.Zero);
@@ -229,12 +244,27 @@ namespace Pravka
     internal sealed class AccessibleField : IField
     {
         private readonly Target target;
+        private readonly AutomationElement source;
         private TextPatternRange caret;
-        public AccessibleField(Target target) { this.target = target; }
-
-        public Snapshot Read()
+        public AccessibleField(Target target, AutomationElement source)
         {
-            var element = AutomationElement.FocusedElement;
+            this.target = target;
+            this.source = source;
+        }
+
+        internal static bool EndsAtBoundary(TextPatternRange caret)
+        {
+            if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0 ||
+                Object.Equals(caret.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true)) return false;
+            var tail = caret.Clone();
+            if (tail.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -1) != -1) return false;
+            string value = tail.GetText(2);
+            return value != null && value.Length == 1 && LiveCorrection.IsDelimiter(value[0]);
+        }
+
+        internal static TextPattern FocusedText(Target target, out AutomationElement element)
+        {
+            element = AutomationElement.FocusedElement;
             if (element == null || element.Current.ProcessId != target.Pid ||
                 !element.Current.HasKeyboardFocus || !element.Current.IsEnabled ||
                 !Object.Equals(element.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true), false))
@@ -249,13 +279,24 @@ namespace Pravka
                 editable = true;
             }
             if (!element.TryGetCurrentPattern(TextPattern.Pattern, out value)) return null;
-            var ranges = ((TextPattern)value).GetSelection();
+            var pattern = (TextPattern)value;
+            if (!editable && !Object.Equals(pattern.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute), false))
+                return null;
+            return pattern;
+        }
+
+        public Snapshot Read()
+        {
+            AutomationElement element;
+            var pattern = FocusedText(target, out element);
+            if (pattern == null || !Automation.Compare(source, element)) return null;
+            var ranges = pattern.GetSelection();
             if (ranges == null || ranges.Length != 1) return null;
             caret = ranges[0];
             if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0)
                 return null;
             var readOnly = caret.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
-            if (Object.Equals(readOnly, true) || (!editable && !Object.Equals(readOnly, false))) return null;
+            if (Object.Equals(readOnly, true)) return null;
             var range = caret.Clone();
             int moved = range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -Snapshot.Limit);
             if (moved >= 0) return null;
@@ -275,7 +316,9 @@ namespace Pravka
                 suffix.GetText(change.OldText.Length + 1) != change.OldText) return false;
             // Submit selection and Unicode text as one input batch. Never send
             // Enter, delete, Ctrl+A, or a clipboard command to another application.
-            return target.IsCurrent() && Native.KeysReleased() && Native.LastInput() == time &&
+            AutomationElement focused;
+            return FocusedText(target, out focused) != null && Automation.Compare(source, focused) &&
+                target.IsCurrent() && Native.KeysReleased() && Native.LastInput() == time &&
                 Native.TypeReplacement(change);
         }
     }

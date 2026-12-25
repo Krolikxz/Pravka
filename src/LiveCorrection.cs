@@ -1,25 +1,25 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
+using System.Windows.Automation;
+using System.Windows.Forms;
 
 namespace Pravka
 {
-    [Flags]
-    internal enum Boundary { None = 0, Space = 1, Mark = 2 }
-
     internal sealed class LiveCorrection : IDisposable
     {
         private readonly int pid = Process.GetCurrentProcess().Id;
-        private readonly bool previewOnly;
-        private readonly AutoResetEvent ready = new AutoResetEvent(false);
-        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 16 };
-        private readonly Thread worker;
-        private readonly CancellationTokenSource stop = new CancellationTokenSource();
+        private readonly EditorEvents events;
+        private readonly ManualResetEvent stop = new ManualResetEvent(false);
+        private readonly AutoResetEvent bind = new AutoResetEvent(false);
+        private readonly AutoResetEvent changed = new AutoResetEvent(false);
         private volatile int generation;
+        private volatile bool paused, disposed;
+        private volatile Settings settings;
+        private TextBoxBase editor;
+        private IntPtr preview;
+        private volatile Subscription active;
         private Request pending;
-        private Settings settings;
-        private bool paused;
-        public IntPtr Preview;
         public volatile bool DictionaryAvailable, DictionaryChecked;
         public bool Paused { get { return paused; } }
 
@@ -28,143 +28,238 @@ namespace Pravka
             public Target Target;
             public Settings Settings;
             public int Generation;
-            public IntPtr Preview;
-            public Boundary Key;
             public int Created;
             public IntPtr InitialLayout;
+            public Subscription Source;
+            public AutomationElement Sender;
+            public char Delimiter;
         }
 
-        // Space, period/comma and shifted punctuation keys on the Russian layout.
-        // Check the actual suffix as virtual keys differ between keyboard layouts.
-        private readonly int[] keys = { 0x20, 0xbf, 0x31, 0x34, 0x36, 0x37 };
-        private int held;
-
-        public LiveCorrection(Settings initial, bool previewOnly = false)
+        public IntPtr Preview
         {
-            this.previewOnly = previewOnly;
-            settings = initial;
-            worker = new Thread(Loop) { IsBackground = true, Name = "Правка" };
+            get { return preview; }
+            set
+            {
+                if (editor != null) editor.KeyPress -= LocalInput;
+                preview = value;
+                editor = value == IntPtr.Zero ? null : Control.FromHandle(value) as TextBoxBase;
+                if (editor != null) editor.KeyPress += LocalInput;
+                Invalidate();
+            }
+        }
+
+        public LiveCorrection(Settings initial, bool previewOnly = false, bool startPaused = false)
+        {
+            paused = startPaused;
+            settings = initial.Copy();
+            if (!previewOnly)
+            {
+                events = new EditorEvents(FocusChanged, NativeChange);
+                if (!paused) events.Update(settings);
+            }
+            var worker = new Thread(Loop) { IsBackground = true, Name = "Правка" };
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start();
-            timer.Tick += Tick;
-            ReadBoundary();
-            timer.Start();
+            bind.Set();
         }
 
         public void Update(Settings options, bool pause)
         {
-            generation++;
             paused = pause;
-            settings = options;
-            timer.Stop();
-            if (!paused)
-            {
-                ReadBoundary();
-                timer.Start();
-            }
+            settings = options.Copy();
+            if (events != null) events.Update(pause ? null : settings);
+            Invalidate();
         }
 
-        private Boundary ReadBoundary()
+        private void Invalidate()
         {
-            var result = Boundary.None;
-            int now = 0;
-            for (int i = 0; i < keys.Length; i++)
-            {
-                short state = Native.GetAsyncKeyState(keys[i]);
-                int bit = 1 << i;
-                if (state < 0) now |= bit;
-                if ((held & bit) == 0 && (state < 0 || (state & 1) != 0))
-                {
-                    if (i == 0) result |= Boundary.Space;
-                    else if (i == 1 || Native.Down(0x10)) result |= Boundary.Mark;
-                }
-            }
-            held = now;
-            return result;
+            generation++; // Only the UI thread changes the editor or settings.
+            Interlocked.Exchange(ref pending, null);
+            if (!disposed) bind.Set();
         }
 
-        private void Tick(object sender, EventArgs e)
+        internal static bool IsDelimiter(char c)
         {
-            var key = ReadBoundary();
-            if (key == Boundary.None || Native.Down(17) || Native.Down(18) ||
-                Native.Down(91) || Native.Down(92)) return;
-            Target target = Target.Current();
-            if (target == null || (target.Pid == pid && target.Focus != Preview) ||
-                (previewOnly && target.Focus != Preview)) return;
-            var next = new Request { Generation = ++generation, Target = target, Settings = settings.Copy(),
-                InitialLayout = settings.Layout && settings.SwitchToRussian
-                    ? InputLanguageSwitch.Active(target.Focus) : IntPtr.Zero,
-                Key = key, Preview = Preview, Created = Environment.TickCount };
-            Interlocked.Exchange(ref pending, next);
-            ready.Set();
+            return " \u00a0.,:;!?".IndexOf(c) >= 0;
         }
 
-        internal static bool Matches(string text, Boundary key)
+        internal static bool EndsWord(string text)
         {
             if (String.IsNullOrEmpty(text)) return false;
             char last = text[text.Length - 1];
-            return ((key & Boundary.Space) != 0 && (last == ' ' || last == '\u00a0')) ||
-                ((key & Boundary.Mark) != 0 && ".,:;!?".IndexOf(last) >= 0);
-        }
-
-        internal static bool AppendedBoundary(Snapshot before, Snapshot after, Boundary key)
-        {
-            if (after == null || before.Identity != after.Identity || after.Position != before.Position + 1 ||
-                !Matches(after.Text, key)) return false;
-            string expected = before.Text.Length == Snapshot.Limit ? before.Text.Substring(1) : before.Text;
-            return after.Text.Length == expected.Length + 1 && after.Text.StartsWith(expected, StringComparison.Ordinal);
-        }
-
-        private Snapshot ReadWord(Request req, IField field)
-        {
-            var first = field.Read();
-            if (first == null || Matches(first.Text, req.Key)) return first;
-            // After a layout change a native control can answer EM_GETLINE
-            // before it dispatches the pending WM_CHAR for the delimiter.
-            if (!(field is NativeField)) return null;
-            for (int attempt = 0; attempt < 3; attempt++)
+            // In an unfinished Latin token the punctuation key may actually
+            // mean a Russian letter, for example the comma in Rjhf,km.
+            if (text.Length > 1 && ",.;:".IndexOf(last) >= 0)
             {
-                Thread.Sleep(10);
-                if (!Current(req) || !Native.KeysReleased()) return null;
-                var next = field.Read();
-                if (first.IsSame(next)) continue;
-                return AppendedBoundary(first, next, req.Key) ? next : null;
+                char before = text[text.Length - 2];
+                if ((before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z')) return false;
             }
-            return null;
+            return IsDelimiter(last);
+        }
+
+        // The built-in editor receives its own normal WinForms input events.
+        // Ignore letters and paste/undo operations. Process only after WM_CHAR.
+        private void LocalInput(object sender, KeyPressEventArgs e)
+        {
+            if (disposed || paused || !IsDelimiter(e.KeyChar) || editor == null || !editor.Focused) return;
+            var target = Target.Current();
+            if (target == null || target.Focus != preview || target.Pid != pid) return;
+            var request = CreateRequest(target, null, e.KeyChar);
+            editor.BeginInvoke(new Action(delegate
+            {
+                if (!disposed && Current(request)) Enqueue(request);
+            }));
+        }
+
+        private Request CreateRequest(Target target, Subscription source, char delimiter)
+        {
+            var options = settings;
+            return new Request { Generation = generation, Target = target, Settings = options,
+                InitialLayout = options.Layout && options.SwitchToRussian
+                    ? InputLanguageSwitch.Active(target.Focus) : IntPtr.Zero,
+                Source = source, Delimiter = delimiter, Created = Environment.TickCount };
+        }
+
+        private void Enqueue(Request request)
+        {
+            if (paused || disposed) return;
+            Interlocked.Exchange(ref pending, request);
+            try { changed.Set(); }
+            catch (ObjectDisposedException) { } // An accessibility event was already in flight.
         }
 
         private bool Current(Request req)
         {
-            return !stop.IsCancellationRequested && generation == req.Generation &&
-                unchecked((uint)(Environment.TickCount - req.Created)) < 420 && req.Target.IsCurrent();
+            return !disposed && !paused && settings == req.Settings && generation == req.Generation &&
+                (req.Source == null || req.Source == active) &&
+                unchecked((uint)(Environment.TickCount - req.Created)) < 500 && req.Target.IsCurrent();
+        }
+
+        private void NativeChange(IntPtr handle)
+        {
+            var source = active;
+            if (source != null && source.NativeHandle == handle) source.Notify(source.Element);
+        }
+
+        private void FocusChanged()
+        {
+            if (disposed || paused) return;
+            try { bind.Set(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        private void Rebind()
+        {
+            var old = active;
+            active = null;
+            if (old != null) old.Dispose();
+            if (events == null || paused || disposed || settings.AllowedApps.Length == 0) return;
+
+            var target = Target.Current();
+            if (target == null || target.Pid == pid || !target.Allowed(settings, pid, preview)) return;
+            bool native = NativeField.Handles(target.Focus);
+            if (native && !new NativeField(target.Focus).Editable()) return;
+            // WPF initializes its text provider when the focused control is
+            // queried. Registering against its parent alone can miss all edits.
+            AutomationElement field;
+            var pattern = AccessibleField.FocusedText(target, out field);
+            if (native && pattern == null) return;
+            if (!native)
+            {
+                // Multiple controls can share the focused HWND. TextChanged
+                // carries no text. Validate its sender on the worker before
+                // requesting even one character from the focused control.
+                field = AutomationElement.FromHandle(target.Focus);
+                if (field == null || field.Current.ProcessId != target.Pid) return;
+            }
+            if (disposed || paused || !target.IsCurrent() || !target.Allowed(settings, pid, preview)) return;
+            active = new Subscription(this, target, field, native);
+        }
+
+        // One subscription for one approved focus window. No desktop-wide
+        // text event listener. Do not retain text, even for suppressing undo.
+        private sealed class Subscription : IDisposable
+        {
+            private readonly LiveCorrection owner;
+            private readonly Target target;
+            internal readonly AutomationElement Element;
+            private readonly AutomationEventHandler handler;
+            internal readonly IntPtr NativeHandle;
+            internal int UndoPosition = -1;
+            internal string UndoField;
+
+            public Subscription(LiveCorrection owner, Target target, AutomationElement field, bool native)
+            {
+                this.owner = owner;
+                this.target = target;
+                Element = field;
+                if (native) { NativeHandle = target.Focus; return; }
+                handler = (sender, args) => Notify(sender as AutomationElement);
+                Automation.AddAutomationEventHandler(TextPattern.TextChangedEvent, field, TreeScope.Subtree, handler);
+            }
+
+            public void Notify(AutomationElement sender)
+            {
+                if (sender == null || owner.active != this || owner.paused || owner.disposed) return;
+                var req = owner.CreateRequest(target, this, '\0');
+                req.Sender = sender;
+                owner.Enqueue(req);
+            }
+
+            public bool AtBoundary(AutomationElement sender)
+            {
+                if (NativeHandle != IntPtr.Zero && !new NativeField(NativeHandle).Editable()) return false;
+                AutomationElement current;
+                var pattern = AccessibleField.FocusedText(target, out current);
+                if (pattern == null || !Automation.Compare(sender, current)) return false;
+                var ranges = pattern.GetSelection();
+                if (ranges == null || ranges.Length != 1) return false;
+                return AccessibleField.EndsAtBoundary(ranges[0]);
+            }
+
+            public void Dispose()
+            {
+                if (handler != null) Automation.RemoveAutomationEventHandler(TextPattern.TextChangedEvent, Element, handler);
+            }
         }
 
         private void ProcessRequest(Request req, Corrector corrector)
         {
-            // Let the foreground app consume the delimiter. Drop stale requests
-            // instead of queuing up edits while someone is typing quickly.
-            Thread.Sleep(9);
-            for (int i = 0; i < 12 && Native.Down(16); i++) Thread.Sleep(10);
-            if (!Current(req) || !Native.KeysReleased() || !req.Target.Allowed(req.Settings, pid, req.Preview)) return;
+            if (!Current(req) || !req.Target.Allowed(req.Settings, pid, preview)) return;
+            if (req.Source != null && !req.Source.AtBoundary(req.Sender))
+            {
+                req.Source.UndoPosition = -1;
+                return;
+            }
             IField field;
             if (NativeField.Handles(req.Target.Focus)) field = new NativeField(req.Target.Focus);
-            else field = new AccessibleField(req.Target);
-            var original = ReadWord(req, field);
-            if (original == null) return;
+            else if (req.Source != null) field = new AccessibleField(req.Target, req.Sender);
+            else return;
+            var original = field.Read();
+            if (original == null || original.Text.Length == 0) return;
+            char last = original.Text[original.Text.Length - 1];
+            if (!EndsWord(original.Text) || (req.Source == null && last != req.Delimiter)) return;
+            if (req.Source != null && req.Source.UndoPosition == original.Position &&
+                req.Source.UndoField == original.Identity) return;
             bool converted;
             string fixedText = corrector.Apply(original.Text, req.Settings, false, original.AtStart, out converted);
             var edit = Edit.Difference(original.Text, fixedText);
             if (edit == null || !Current(req)) return;
-            // A key-up can arrive during an accessibility query. Revalidate once.
+            // Give Shift a chance to be released after a punctuation mark.
+            if (".,:;!?".IndexOf(last) >= 0 && stop.WaitOne(80)) return;
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 uint time = Native.LastInput();
-                if (!original.IsSame(field.Read()) || !Current(req) || !Native.KeysReleased()) return;
+                if (!Current(req) || !original.IsSame(field.Read()) || !Current(req) || !Native.KeysReleased()) return;
                 if (Native.LastInput() != time) continue;
-                if (!field.Replace(original, edit) ||
-                    !InputLanguageSwitch.ShouldSwitch(req.Settings, converted, req.InitialLayout)) return;
-                // SendInput may finish before a UI Automation provider reflects
-                // the new text. Never switch on a rejected or superseded edit.
+                if (!field.Replace(original, edit)) return;
+                if (req.Source != null)
+                {
+                    req.Source.UndoPosition = original.Position;
+                    req.Source.UndoField = original.Identity;
+                }
+                if (!InputLanguageSwitch.ShouldSwitch(req.Settings, converted, req.InitialLayout)) return;
+                // A provider can take a moment to reflect the replacement.
                 for (int read = 0; read < 4 && Current(req); read++)
                 {
                     if (original.Confirms(field.Read(), edit))
@@ -181,34 +276,45 @@ namespace Pravka
 
         private void Loop()
         {
-            using (ready)
             using (stop)
+            using (bind)
+            using (changed)
             using (var dictionary = new WindowsSpelling())
             {
                 DictionaryAvailable = dictionary.Available;
                 DictionaryChecked = true;
                 var corrector = new Corrector(dictionary);
-                var handles = new[] { stop.Token.WaitHandle, ready };
-                while (WaitHandle.WaitAny(handles) == 1)
+                var handles = new WaitHandle[] { stop, bind, changed };
+                while (true)
                 {
-                    var req = Interlocked.Exchange(ref pending, null);
-                    if (req == null || stop.IsCancellationRequested) continue;
-                    try { ProcessRequest(req, corrector); }
-                    catch (Exception ex)
+                    int action = WaitHandle.WaitAny(handles);
+                    if (action == 0) break;
+                    try
                     {
-                        // A provider can disappear, time out or deny access between
-                        // calls. No message content, titles or keystrokes in logs.
-                        Debug.WriteLine(ex.GetType().Name);
+                        if (action == 1) Rebind();
+                        else
+                        {
+                            // Coalesce duplicate notifications and let the editor
+                            // update its caret before checking the last character.
+                            if (stop.WaitOne(18)) break;
+                            var req = Interlocked.Exchange(ref pending, null);
+                            if (req != null) ProcessRequest(req, corrector);
+                        }
                     }
+                    catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
                 }
+                try { if (active != null) active.Dispose(); }
+                catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
             }
         }
 
         public void Dispose()
         {
-            timer.Dispose();
-            generation++;
-            stop.Cancel();
+            if (disposed) return;
+            disposed = true;
+            if (events != null) events.Dispose();
+            if (editor != null) editor.KeyPress -= LocalInput;
+            stop.Set();
         }
     }
 }

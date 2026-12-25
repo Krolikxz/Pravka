@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
@@ -9,6 +10,81 @@ namespace Pravka
     // Targets this test's own editor only, while it has keyboard focus.
     internal static class Interactive
     {
+        // Launch a second copy of this test program. Allow only that exact
+        // executable for the duration of this test. Never save test settings.
+        public static int ApprovedEditor(string mode)
+        {
+            var settings = new Settings { AllowedApps = Application.ExecutablePath };
+            if (mode == "--denied-editor")
+                settings.AllowedApps = Path.Combine(Application.StartupPath, "Other", Path.GetFileName(Application.ExecutablePath));
+            using (var live = new LiveCorrection(settings))
+            using (var child = Process.Start(new ProcessStartInfo(Application.ExecutablePath, mode)
+                { UseShellExecute = false }))
+            using (var context = new ApplicationContext())
+            using (var timer = new Timer { Interval = 100 })
+            {
+                int ticks = 0;
+                timer.Tick += delegate { if (child.HasExited || ++ticks == 140) context.ExitThread(); };
+                timer.Start();
+                Application.Run(context);
+                return child.HasExited ? child.ExitCode : 1;
+            }
+        }
+
+        // Change focus inside the same process, including controls that must
+        // never be edited. The second pass uses an unapproved executable path.
+        public static int Fields(bool permitted)
+        {
+            using (var window = new Form { Text = "Проверка доступа к полям", Width = 380, Height = 190 })
+            using (var timer = new Timer { Interval = 330 })
+            {
+                var normal = new TextBox { Multiline = true, Dock = DockStyle.Top, Height = 44 };
+                var password = new TextBox { PasswordChar = '*', Dock = DockStyle.Top };
+                var readOnly = new TextBox { ReadOnly = true, Dock = DockStyle.Top };
+                var second = new TextBox { Multiline = true, Dock = DockStyle.Top, Height = 44 };
+                window.Controls.AddRange(new Control[] { second, readOnly, password, normal });
+                var fields = new[] { normal, normal, password, readOnly, second, normal, normal, normal };
+                var input = new[] { "превет ", "превет ", "превет ", "превет ", "на самомделе ",
+                    "В смысле  ", "Rjhf,", "Карабль!" };
+                var expected = new[] { "Привет ", "превет ", "превет ", "превет ", "На самом деле ",
+                    "В смысле? ", "Rjhf,", "Корабль!" };
+                int step = 0, failures = 0;
+                bool verify = false;
+                window.Shown += delegate { window.Activate(); normal.Focus(); timer.Start(); };
+                timer.Tick += delegate
+                {
+                    var box = fields[step];
+                    var target = Target.Current();
+                    if (!box.Focused || target == null || target.Window != window.Handle ||
+                        target.Focus != box.Handle || !Native.KeysReleased())
+                    {
+                        Console.WriteLine("Stopped: field test lost focus.");
+                        window.Close();
+                        return;
+                    }
+                    if (!verify)
+                    {
+                        if (step == 1 && permitted) box.Undo();
+                        else
+                        {
+                            box.Text = input[step];
+                            box.Select(box.TextLength, 0);
+                        }
+                        verify = true;
+                        return;
+                    }
+                    bool ok = box.Text == (permitted ? expected[step] : input[step]);
+                    Console.WriteLine("Allowed={0} case {1}: {2}", permitted, step + 1, ok ? "OK" : "FAIL");
+                    if (!ok) failures++;
+                    verify = false;
+                    if (++step == fields.Length) window.Close();
+                    else fields[step].Focus();
+                };
+                Application.Run(window);
+                return step == fields.Length && failures == 0 ? 0 : 1;
+            }
+        }
+
         private static InputLanguage English()
         {
             foreach (InputLanguage language in InputLanguage.InstalledInputLanguages)
@@ -157,59 +233,72 @@ namespace Pravka
             string[] expected = { "Привет ", "Корабль ", "Вижу Автомобиль ", "Это слово ", "Корабль " };
             var box = new System.Windows.Controls.TextBox {
                 Text = "превет", Margin = new System.Windows.Thickness(16), FontSize = 20 };
+            var other = new System.Windows.Controls.TextBox {
+                Margin = new System.Windows.Thickness(16), FontSize = 20 };
+            var panel = new System.Windows.Controls.StackPanel();
+            panel.Children.Add(box);
+            panel.Children.Add(other);
             var window = new System.Windows.Window {
-                Title = "Проверка Правки · WPF", Content = box, Width = 380, Height = 116,
+                Title = "Проверка Правки · WPF", Content = panel, Width = 380, Height = 188,
                 WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen };
             int step = 0, code = 1, failures = 0;
-            using (var live = new LiveCorrection(new Settings(), true))
+            bool moved = false;
+            IntPtr handle = IntPtr.Zero;
+            var previous = InputLanguage.CurrentInputLanguage;
+            var english = English();
+            var ru = InputLanguageSwitch.RussianLayout(InputLanguageSwitch.Installed());
+            window.Closing += delegate { InputLanguage.CurrentInputLanguage = previous; };
+            var timer = new System.Windows.Threading.DispatcherTimer {
+                Interval = TimeSpan.FromMilliseconds(680) };
+            window.ContentRendered += delegate
             {
-                var previous = InputLanguage.CurrentInputLanguage;
-                var english = English();
-                var ru = InputLanguageSwitch.RussianLayout(InputLanguageSwitch.Installed());
-                window.Closing += delegate { InputLanguage.CurrentInputLanguage = previous; };
-                var timer = new System.Windows.Threading.DispatcherTimer {
-                    Interval = TimeSpan.FromMilliseconds(680) };
-                window.ContentRendered += delegate
+                handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                window.Activate();
+                box.Focus();
+                box.CaretIndex = box.Text.Length;
+                timer.Start();
+            };
+            timer.Tick += delegate
+            {
+                timer.Stop();
+                if (step > 0 && !moved)
                 {
-                    live.Preview = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-                    window.Activate();
-                    box.Focus();
-                    box.CaretIndex = box.Text.Length;
-                    timer.Start();
-                };
-                timer.Tick += delegate
-                {
-                    timer.Stop();
-                    if (step > 0)
+                    IntPtr active = InputLanguageSwitch.Active(handle);
+                    Console.WriteLine("WPF {0}: [{1}] HKL={2:X8}", step, box.Text, active.ToInt64());
+                    if (active != (step >= 4 ? ru : english.Handle)) failures++;
+                    if (box.Text != expected[step - 1]) failures++;
+                    if (step == 2)
                     {
-                        IntPtr active = InputLanguageSwitch.Active(live.Preview);
-                        Console.WriteLine("WPF {0}: [{1}] HKL={2:X8}", step, box.Text, active.ToInt64());
-                        if (active != (step >= 4 ? ru : english.Handle)) failures++;
-                        if (box.Text != expected[step - 1]) failures++;
-                    }
-                    if (step == input.Length)
-                    {
-                        if (failures == 0) code = 0;
-                        window.Close();
+                        box = other;
+                        box.Focus();
+                        moved = true;
+                        timer.Start();
                         return;
                     }
-                    var target = Target.Current();
-                    if (!box.IsKeyboardFocused || target == null || target.Window != live.Preview ||
-                        target.Focus != live.Preview || NativeField.Handles(live.Preview) || !Native.KeysReleased())
-                    {
-                        Console.WriteLine("Stopped: WPF test editor does not have exclusive focus.");
-                        window.Close();
-                        return;
-                    }
-                    InputLanguage.CurrentInputLanguage = english;
-                    box.Text = input[step];
-                    box.CaretIndex = box.Text.Length;
-                    step++;
-                    SendKeys.SendWait(" ");
-                    timer.Start();
-                };
-                window.ShowDialog();
-            }
+                }
+                moved = false;
+                if (step == input.Length)
+                {
+                    if (failures == 0) code = 0;
+                    window.Close();
+                    return;
+                }
+                var target = Target.Current();
+                if (!box.IsKeyboardFocused || target == null || target.Window != handle ||
+                    target.Focus != handle || NativeField.Handles(handle) || !Native.KeysReleased())
+                {
+                    Console.WriteLine("Stopped: WPF test editor does not have exclusive focus.");
+                    window.Close();
+                    return;
+                }
+                InputLanguage.CurrentInputLanguage = english;
+                box.Text = input[step];
+                box.CaretIndex = box.Text.Length;
+                step++;
+                SendKeys.SendWait(" ");
+                timer.Start();
+            };
+            window.ShowDialog();
             return code;
         }
 

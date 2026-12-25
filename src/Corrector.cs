@@ -15,6 +15,21 @@ namespace Pravka
         public bool AutoUpdates = true;
         public string Exceptions = "";
         public string ExcludedApps = "";
+        // Full paths only. A vertical bar is not legal in a Windows file name.
+        public string AllowedApps = "";
+        public string Scope
+        {
+            get { return AllowedApps.Length == 0 ? "Только в окне «Правки»" : "В окне и выбранных программах"; }
+        }
+
+        internal bool Permits(string path)
+        {
+            if (String.IsNullOrEmpty(path) || !Path.IsPathRooted(path) || Path.GetPathRoot(path).Length < 3 ||
+                !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            string name = Path.GetFileNameWithoutExtension(path);
+            return !Excluded(name) && !Target.Restricted(name) &&
+                AllowedApps.Split('|').Contains(path, StringComparer.OrdinalIgnoreCase);
+        }
 
         public Settings Copy() { return (Settings)MemberwiseClone(); }
 

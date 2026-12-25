@@ -16,6 +16,11 @@ namespace Pravka
         }
 
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+        internal delegate void WinEventProc(IntPtr hook, uint type, IntPtr window,
+            int objectId, int childId, uint thread, uint time);
+        [DllImport("user32.dll")] internal static extern IntPtr SetWinEventHook(uint first, uint last,
+            IntPtr module, WinEventProc callback, uint process, uint thread, uint flags);
+        [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(IntPtr hook);
         [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
         [DllImport("user32.dll")] internal static extern IntPtr GetKeyboardLayout(uint threadId);
         [DllImport("user32.dll")] internal static extern int GetKeyboardLayoutList(int count, [Out] IntPtr[] layouts);
@@ -31,7 +36,7 @@ namespace Pravka
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         internal static extern IntPtr SendMessageTimeout(IntPtr handle, uint message, IntPtr param, IntPtr data,
             uint flags, uint timeout, out IntPtr result);
-        [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, int vk);
         [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(IntPtr hwnd, int id);
         [DllImport("user32.dll")] internal static extern bool DestroyIcon(IntPtr icon);
@@ -78,7 +83,9 @@ namespace Pravka
             return value.Time;
         }
 
-        public static bool Down(int key) { return GetAsyncKeyState(key) < 0; }
+        // Only guard an imminent replacement against modifiers and dragging.
+        // Never used to detect typing or choose a word boundary.
+        private static bool Down(int key) { return GetAsyncKeyState(key) < 0; }
         public static bool KeysReleased()
         {
             return !Down(0x10) && !Down(0x11) && !Down(0x12) && !Down(0x5b) && !Down(0x5c) &&
