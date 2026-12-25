@@ -93,21 +93,33 @@ namespace Pravka
             return previous.Value;
         }
 
+        private static bool AtCaret(string text, int end)
+        {
+            return text.Length - end <= 4 && OnlyBoundary.IsMatch(text.Substring(end));
+        }
+
+        private static string PersonalWord(string original, Settings settings)
+        {
+            if (original.Length < 2 || original.Length > 40 || settings.ProtectedWord(original)) return original;
+            string lower = original.ToLowerInvariant(), replacement;
+            if (!settings.Replacements.TryGet(lower, out replacement) || settings.ProtectedWord(replacement))
+                return original;
+            if (original == lower) return replacement;
+            if (original == original.ToUpperInvariant()) return replacement.ToUpperInvariant();
+            return original == UpperFirst(lower) ? UpperFirst(replacement) : original;
+        }
+
         private string Spell(string text, MatchCollection matches, int index, bool atStart,
             TextProtection protection, Settings settings)
         {
             string original = matches[index].Value;
-            if (!settings.Spelling || original.Length < 2 || original.Length > 40) return original;
+            if (!settings.Spelling || original.Length < 3 || original.Length > 40) return original;
             string lower = original.ToLowerInvariant();
             bool caps = original.ToUpperInvariant() == original;
             if (original != lower && !caps && original != UpperFirst(lower)) return original;
             string fixedWord;
-            if (settings.Replacements.TryGet(lower, out fixedWord))
-            {
-                if (settings.ProtectedWord(fixedWord) || (!atStart && matches[index].Index == 0)) return original;
-            }
-            else if (original.Length < 3 || settings.Replacements.IsTarget(lower)) return original;
-            else if (Known.TryGetValue(lower, out fixedWord))
+            if (settings.Replacements.IsTarget(lower) || settings.Replacements.IsSource(lower)) return original;
+            if (Known.TryGetValue(lower, out fixedWord))
             {
                 string previous = Previous(text, matches, index, atStart, protection, settings);
                 if (previous != null && MorphContext.KeepWord(original, previous,
@@ -227,6 +239,14 @@ namespace Pravka
                 {
                     string fragment = leading == null ? text.Substring(start, end - start) :
                         leading + text.Substring(start + initial.Length, end - start - initial.Length);
+                    // A misspelt object can disambiguate «завещай» too.
+                    // Only use explicit spellings, never a guess from Windows.
+                    if (j == first + 1 && ContextSpelling.IsEndCommand(initial) &&
+                        Known.TryGetValue(lower, out replacement) && !settings.ProtectedWord(replacement))
+                    {
+                        string noun = Spell(text, matches, j, atStart, protection, settings);
+                        fragment = fragment.Substring(0, initial.Length + 1) + PersonalWord(noun, settings);
+                    }
                     string correction = ContextSpelling.Match(fragment, text, start, end, atStart, whole, settings);
                     if (correction != null)
                     {
@@ -256,6 +276,21 @@ namespace Pravka
                 if (restored == null) continue;
                 best = restored;
                 last = j;
+            }
+            // A personal target may give its neighbour context, but the
+            // phrase rule must not replace the target itself (e.g. «он стл»).
+            if (best != null && settings.Replacements != PersonalReplacements.Empty)
+            {
+                for (int k = first; k <= last; k++)
+                {
+                    string token = matches[k].Value;
+                    if (settings.Replacements.IsTarget(token.ToLowerInvariant()) &&
+                        !Word.Matches(best).Cast<Match>().Any(m => m.Value == token))
+                    {
+                        last = first;
+                        return null;
+                    }
+                }
             }
             return best;
         }
@@ -337,6 +372,21 @@ namespace Pravka
                 converted = mapped != text;
                 text = mapped;
             }
+            // Resolve explicit pairs before looking for a phrase, so the button
+            // and typing see the same neighbours. A live pass must never revisit
+            // an earlier word, which the user might have just restored.
+            bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
+            if (personal)
+            {
+                string mapped = Word.Replace(text, m => (!startsAtBeginning && m.Index == 0) ||
+                    (!whole && !AtCaret(text, m.Index + m.Length)) || protection.At(m.Index)
+                    ? m.Value : PersonalWord(m.Value, settings));
+                if (mapped != text)
+                {
+                    text = mapped;
+                    protection = new TextProtection(text);
+                }
+            }
             var output = new StringBuilder(text.Length + 8);
             int consumed = 0;
             bool processedLast = false;
@@ -353,7 +403,7 @@ namespace Pravka
                     i = lastPart;
                 }
                 int end = matches[i].Index + matches[i].Length;
-                bool last = text.Length - end <= 4 && OnlyBoundary.IsMatch(text.Substring(end));
+                bool last = AtCaret(text, end);
                 if (!whole && !last) continue;
                 processedLast = last;
                 output.Append(text, consumed, m.Index - consumed);
@@ -362,6 +412,10 @@ namespace Pravka
                 string before = output.ToString(offset, output.Length - offset);
                 bool protect = settings.ProtectedWord(m.Value);
                 string word = phrase ?? (protect ? m.Value : Spell(text, matches, i, startsAtBeginning, protection, settings));
+                // An automatic correction can yield a personal key. Resolve it
+                // now, once, instead of changing the result on a second click.
+                if (personal && word != m.Value)
+                    word = Word.Replace(word, part => PersonalWord(part.Value, settings));
                 bool truncated = offset > 0 || !startsAtBeginning;
                 string context = truncated ? "~" + before : before;
                 if (settings.Punctuation)

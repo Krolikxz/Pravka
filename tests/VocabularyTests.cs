@@ -19,9 +19,15 @@ namespace Pravka
                 new[] { "это было наизи", "Это было на изи" },
                 new[] { "безрофла мне покайфу", "Без рофла мне по кайфу" },
                 new[] { "не завещай процесс", "Не завершай процесс" },
+                new[] { "не завещай процес", "Не завершай процесс" },
+                new[] { "заверщай прцесс", "Завершай процесс" },
+                new[] { "завещайте сборрку", "Завершайте сборку" },
+                new[] { "ЗАВЕЩАЙ ПРОЦЕСЫ", "ЗАВЕРШАЙ ПРОЦЕССЫ" },
                 new[] { "завещайте сеанс", "Завершайте сеанс" },
                 new[] { "ЗАВЕЩАЙ СБОРКУ", "ЗАВЕРШАЙ СБОРКУ" },
                 new[] { "завещай дом сыну", "Завещай дом сыну" },
+                new[] { "завещай установку музею", "Завещай установку музею" },
+                new[] { "заверщай установку", "Завершай установку" },
                 new[] { "не завещай программу", "Не завещай программу" },
                 new[] { "апрув и аппрув", "Апрув и аппрув" },
                 new[] { "лингвистка изучает лингвистику", "Лингвистка изучает лингвистику" } })
@@ -32,6 +38,7 @@ namespace Pravka
             Live("Завещай ", "Завещай ");
             Live("Завещай\u00a0процесс!", "Завершай\u00a0процесс!");
             Live("Завещай, процесс ", "Завещай, процесс ");
+            Live("Завещай\u00a0деполй!", "Завершай\u00a0деплой!");
             Live("Завещай процессор ", "Завещай процессор ");
             Live("Завещай @процесс ", "Завещай @процесс ");
             Live("Когда я получу аппрув я отправлю отчёт.", "Когда я получу аппрув, я отправлю отчёт.");
@@ -53,6 +60,10 @@ namespace Pravka
                 Equal("не завещай процесс", engine.Apply("не завещай процесс", options, true, true), "protected command");
                 Typing("не завещай процесс", "не завещай процесс", options);
             }
+            options.Exceptions = "процес";
+            Typing("не завещай процес", "не завещай процес", options);
+            options.Exceptions = "процесс";
+            Typing("не завещай процес", "не завещай процесс", options);
             options.Exceptions = "";
             options.Spelling = false;
             Typing("заверщай и не завещай процесс", "заверщай и не завещай процесс", options);
@@ -109,6 +120,7 @@ namespace Pravka
 
         private static void PersonalChecks()
         {
+            PersonalContextChecks();
             foreach (string invalid in new[] { "нет пары", "а=два", "два=а", "апрв=аппрув=лишнее",
                 "пара=пара", "аа=бб\nАА=вв", "аа=бб\nбб=вв", "бб=вв\nаа=бб", "аа=бб\rбб=аа",
                 "аа=два слова", "ok=ок", "аа=слово|ключ", "аа=123", "аа=" + new string('я', 41) })
@@ -178,6 +190,39 @@ namespace Pravka
                 Equal(false, loaded.Layout, "other settings still read");
             }
             finally { File.Delete(file); }
+        }
+
+        private static void PersonalContextChecks()
+        {
+            var options = new Settings { Capitals = false, Punctuation = false, Windows = false,
+                Replacements = Personal("апрув=аппрув\nпрц=процесс\nсозвоне=совещании\nстлл=стл\nнжн=нужно") };
+            foreach (var example in new[] {
+                new[] { "жду апрву", "жду аппрув" },
+                new[] { "Апрву АПРВУ", "Аппрув АППРУВ" },
+                new[] { "я насозвоне", "я на совещании" },
+                new[] { "не завещай прц", "не завершай процесс" },
+                new[] { "он стлл", "он стл" },
+                new[] { "нжн учится", "нужно учиться" },
+                new[] { "прц ключ=апрув @апрув", "процесс ключ=апрув @апрув" } })
+            {
+                Typing(example[0], example[1], options);
+                Equal(example[1], engine.Apply(example[0], options, true, true), "combined " + example[0]);
+                Equal(example[1], engine.Apply(example[1], options, true, true), "stable " + example[1]);
+            }
+            Equal("апрув готов ", engine.Apply("апрув готов ", options, false, true), "do not reapply earlier pair");
+            Equal(false, LiveCorrection.EndsWord("апрув"), "wait for delimiter");
+            Equal("апрув ", engine.Apply("апрув ", options, false, false), "partial input");
+            options.Exceptions = "аппрув";
+            Typing("жду апрву", "жду апрув", options);
+            options.Exceptions = "апрув";
+            Equal("жду апрув", engine.Apply("жду апрву", options, true, true), "protected intermediate word");
+            options.Exceptions = "апрву";
+            Typing("жду апрву", "жду апрву", options);
+            options.Exceptions = "";
+            options.Replacements = Personal("завершай=заканчивай");
+            Typing("не завещай процесс", "не заканчивай процесс", options);
+            Equal("не заканчивай процесс", engine.Apply("не завещай процесс", options, true, true),
+                "context produces personal key");
         }
 
         private static void RenderPersonal()

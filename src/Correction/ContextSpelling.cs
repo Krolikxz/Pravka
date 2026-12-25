@@ -27,11 +27,16 @@ namespace Pravka
         private static readonly Regex Possessive = new Regex(
             @"\Aихний (?:дом|адрес|номер|телефон|проект|сайт|офис|ответ|план|выбор|сын|отец)\z");
         private static readonly Regex EndProcess = new Regex(
-            @"\Aзавещай(?:те)? (?:процесс|процессы|сеанс|сессию|загрузку|выгрузку|установку|сборку|обновление|выполнение|тестирование|деплой)\z");
+            @"\Aзавещай(?:те)? (?:процесс|процессы|сеанс|сессию|загрузку|выгрузку|сборку|обновление|выполнение|тестирование|деплой)\z");
 
         internal static bool CanPrecedeClause(string word)
         {
             return word == "хочу" || word == "хотим" || word == "нужно" || word == "важно";
+        }
+
+        internal static bool IsEndCommand(string word)
+        {
+            return word == "завещай" || word == "завещайте";
         }
 
         internal static bool CanStart(string word)
@@ -43,9 +48,8 @@ namespace Pravka
                 case "сел": case "села": case "сели": case "присел": case "присела":
                 case "присели": case "сесть": case "присесть": case "сядь": case "сядьте":
                 case "присядь": case "присядьте": case "садись": case "садитесь":
-                case "завещай": case "завещайте":
                     return true;
-                default: return CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal) ||
+                default: return IsEndCommand(word) || CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal) ||
                     ReflexiveVerbs.CanStart(word) || ConjunctionSyntax.CanStart(word);
             }
         }
