@@ -76,6 +76,10 @@ Get-FileHash obj\ru.bin.gz, src\Morphology\ru.bin.gz -Algorithm SHA256
 
 Добавляйте в словарь только однозначные замены. Например, замена `тоже` на «то же» испортит «я тоже». Для контекстного правила укажите возможное первое слово в `CanStart` и условие в `Match` в [ContextSpelling.cs](src/Correction/ContextSpelling.cs). [Corrector.cs](src/Correction/Corrector.cs) проверяет границы фразы и исключения до вызова правила.
 
+Для защиты от ложных подсказок Windows добавьте допустимые формы в [DomainLexicon.cs](src/Correction/DomainLexicon.cs). В группу существительных включайте только проверенные формы. Проверка запятых допускает такие слова без морфологического разбора. Проверьте варианты со словарём Windows и без него, а также обратное преобразование клавиш в [LayoutCorrection.cs](src/Correction/LayoutCorrection.cs).
+
+В [личных заменах](docs/guide.md#личные-замены-в-сборке-из-исходников) слева указано исходное слово, справа — результат. [PersonalReplacements.cs](src/Correction/PersonalReplacements.cs) проверяет список целиком перед сохранением. Примеры для обоих словарей и контекстных правил см. в [VocabularyTests.cs](tests/VocabularyTests.cs).
+
 При работе со словарём пригодятся справочники «Грамоты» о [наречиях и сочетаниях с предлогами](https://gramota.ru/biblioteka/spravochniki/narechie) и [частицах](https://gramota.ru/biblioteka/spravochniki/pravila-russkoy-orfografii-i-punktuatsii/sochetaniya-s-chastitsami).
 
 ## Проверить изменения
@@ -88,7 +92,7 @@ Live("Я тоже ", "Я тоже ");
 Full("на самомделе всё хорошо", "На самом деле всё хорошо.");
 ```
 
-Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\WordAnalysis.png`, `obj\Applications.png`, `obj\Updates.png` и `obj\Exclusions.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
+Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\WordAnalysis.png`, `obj\Applications.png`, `obj\Updates.png`, `obj\Exclusions.png` и `obj\PersonalReplacements.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
 
 ### Интерактивные проверки
 

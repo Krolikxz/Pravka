@@ -295,6 +295,8 @@ namespace Pravka
             LayoutAndCase();
             PhraseSpacing();
             BuiltInDictionary();
+            VocabularyChecks();
+            PersonalChecks();
             InControl(new TextBox());
             InControl(new RichTextBox());
             using (var box = new TextBox { PasswordChar = '*', Text = "превет " })
@@ -308,6 +310,7 @@ namespace Pravka
                 Console.WriteLine("Windows example: автмообиль -> " + spelling.Suggest("автмообиль"));
                 Equal("слово", spelling.Suggest("слово"), "valid word");
                 var combined = new Corrector(spelling);
+                VocabularyWithWindows(combined);
                 foreach (string sentence in new[] { "При доборе сотрудников.", "Партия закончилась патом.",
                     "Ветер отвеет мякину.", "Увидел Александра Друзя.", "Мы стали сильнее." })
                     Equal(sentence, combined.Apply(sentence, defaults, true, true), "morphology + Windows " + sentence);
@@ -359,6 +362,7 @@ namespace Pravka
                 Render(update, "Updates");
                 Render(new AppSelection(new Settings()), "Applications");
                 Render(new Exclusions(new Settings()), "Exclusions");
+                RenderPersonal();
                 var readings = Morphology.Analyze("стали");
                 Render(new WordAnalysis("стали", readings, MorphContext.Preferred(readings, "из", null)), "WordAnalysis");
                 Render(new SentenceAnalysis(SentenceSyntax.Explain("Новая программа работают.", new Settings())),

@@ -26,6 +26,8 @@ namespace Pravka
             @"\Aпо приезду (?:в|во|на|к|ко|из|домой|сюда|туда|позвони(?:те)?|напиши(?:те)?)\z");
         private static readonly Regex Possessive = new Regex(
             @"\Aихний (?:дом|адрес|номер|телефон|проект|сайт|офис|ответ|план|выбор|сын|отец)\z");
+        private static readonly Regex EndProcess = new Regex(
+            @"\Aзавещай(?:те)? (?:процесс|процессы|сеанс|сессию|загрузку|выгрузку|установку|сборку|обновление|выполнение|тестирование|деплой)\z");
 
         internal static bool CanPrecedeClause(string word)
         {
@@ -41,6 +43,7 @@ namespace Pravka
                 case "сел": case "села": case "сели": case "присел": case "присела":
                 case "присели": case "сесть": case "присесть": case "сядь": case "сядьте":
                 case "присядь": case "присядьте": case "садись": case "садитесь":
+                case "завещай": case "завещайте":
                     return true;
                 default: return CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal) ||
                     ReflexiveVerbs.CanStart(word) || ConjunctionSyntax.CanStart(word);
@@ -79,6 +82,10 @@ namespace Pravka
                 return original.Remove(i, 1).Insert(i, Char.IsUpper(original[i]) ? "Е" : "е");
             }
             if (Possessive.IsMatch(phrase)) return original.Remove(2, 3);
+            // «Завещай дом» is literal. Only a narrow set of adjacent objects
+            // gives us enough evidence for the command «завершай».
+            if (EndProcess.IsMatch(phrase))
+                return original.Remove(4, 1).Insert(4, Char.IsUpper(original[4]) ? "РШ" : "рш");
             if (phrase.Contains("тся") || phrase.Contains("ться"))
             {
                 string verb = ReflexiveVerbs.Match(original, phrase, SentenceStart(text, start, atStart),

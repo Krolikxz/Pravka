@@ -40,7 +40,7 @@ exit /b 0
 
 :clean
 rem Only generated files. Keep the installed copy, archives and local backups.
-for %%F in (MakeIcon.exe BuildMorphology.exe Pravka.ico Paused.ico Tests.exe Pravka.exe Main.png Applications.png Updates.png Exclusions.png WordAnalysis.png SentenceAnalysis.png ClausePunctuation.png LongSentence.png Live.png) do (
+for %%F in (MakeIcon.exe BuildMorphology.exe Pravka.ico Paused.ico Tests.exe Pravka.exe Main.png Applications.png Updates.png Exclusions.png PersonalReplacements.png WordAnalysis.png SentenceAnalysis.png ClausePunctuation.png LongSentence.png Live.png) do (
     if exist "obj\%%F\" goto failed
     if exist "obj\%%F" (
         del /q "obj\%%F"

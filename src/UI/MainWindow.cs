@@ -99,8 +99,12 @@ namespace Pravka
                 using (var dialog = new AppSelection(settings))
                     if (dialog.ShowDialog(this) == DialogResult.OK) save();
             };
-            var exceptions = new SoftButton(rules, "Исключения", 322, 10, 119, 32, Color.White, Theme.Blue);
-            exceptions.Click += delegate
+            var vocabulary = new SoftButton(rules, "Словарь", 322, 10, 119, 32, Color.White, Theme.Blue);
+            vocabulary.AccessibleDescription = "Исключения и личные замены";
+            var vocabularyTip = new ToolTip();
+            vocabularyTip.SetToolTip(vocabulary, vocabulary.AccessibleDescription);
+            vocabulary.Disposed += delegate { vocabularyTip.Dispose(); };
+            vocabulary.Click += delegate
             {
                 using (var dialog = new Exclusions(settings))
                     if (dialog.ShowDialog(this) == DialogResult.OK) save();
@@ -253,7 +257,8 @@ namespace Pravka
                     {
                         check.Enabled = Editor.TextLength != 0;
                         check.Text = "Исправить";
-                        if (Editor.Text != original) return;
+                        if (Editor.Text != original || settings.Replacements != options.Replacements ||
+                            settings.Exceptions != options.Exceptions || settings.Spelling != options.Spelling) return;
                         if (result != original)
                         {
                             Editor.SelectAll();

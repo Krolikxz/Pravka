@@ -12,6 +12,7 @@ namespace Pravka
     {
         private readonly WindowsSpelling dictionary;
         private static readonly Dictionary<string, string> Known = LoadWords();
+        private static readonly HashSet<string> Corrections = new HashSet<string>(Known.Values, StringComparer.Ordinal);
         private static readonly LayoutCorrection Layout = new LayoutCorrection(Known);
         // A partially joined phrase of N words has at most N - 1 input tokens.
         private static readonly int MaxFragments = Math.Max(ContextSpelling.MaxWords, Known.Values.Max(p => p.Count(c => c == ' ')));
@@ -96,12 +97,17 @@ namespace Pravka
             TextProtection protection, Settings settings)
         {
             string original = matches[index].Value;
-            if (!settings.Spelling || original.Length < 3 || original.Length > 40) return original;
+            if (!settings.Spelling || original.Length < 2 || original.Length > 40) return original;
             string lower = original.ToLowerInvariant();
             bool caps = original.ToUpperInvariant() == original;
             if (original != lower && !caps && original != UpperFirst(lower)) return original;
             string fixedWord;
-            if (Known.TryGetValue(lower, out fixedWord))
+            if (settings.Replacements.TryGet(lower, out fixedWord))
+            {
+                if (settings.ProtectedWord(fixedWord) || (!atStart && matches[index].Index == 0)) return original;
+            }
+            else if (original.Length < 3 || settings.Replacements.IsTarget(lower)) return original;
+            else if (Known.TryGetValue(lower, out fixedWord))
             {
                 string previous = Previous(text, matches, index, atStart, protection, settings);
                 if (previous != null && MorphContext.KeepWord(original, previous,
@@ -109,7 +115,8 @@ namespace Pravka
             }
             else
             {
-                if (dictionary == null || !settings.Windows || caps) return original;
+                if (dictionary == null || !settings.Windows || caps || Corrections.Contains(lower) ||
+                    DomainLexicon.Accepts(lower)) return original;
                 if (Morphology.Analyze(lower).Any(r => r.Standard && !r.Has("Abbr"))) return original;
                 if (Char.IsUpper(original[0]) && MorphContext.LikelyName(
                     Previous(text, matches, index, atStart, protection, settings))) return original;
@@ -205,7 +212,8 @@ namespace Pravka
                 end = part.Index + part.Length;
                 string original = part.Value, lower = j == first ? initial : original.ToLowerInvariant();
                 if (original != lower && original != UpperFirst(lower) && original != original.ToUpperInvariant()) break;
-                if (settings.ProtectedWord(original) || protection.At(part.Index)) break;
+                if (settings.ProtectedWord(original) || protection.At(part.Index) ||
+                    settings.Replacements.IsSource(lower)) break;
                 // In the editor, apply a known typo in the governor before
                 // checking agreement, as happens naturally while typing.
                 string replacement;

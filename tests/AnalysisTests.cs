@@ -148,6 +148,9 @@ namespace Pravka
 
         private static void WordAnalysisChecks()
         {
+            using (var term = new WordAnalysis("Аппрув", new MorphReading[0]))
+                Equal(true, Descendants(term).OfType<Label>().Any(l => l.Text.Contains("подсказки Windows")),
+                    "known jargon without invented morphology");
             const string text = "Они стали лучше.";
             Equal("стали", WordAnalysis.WordAt(text, 4, 5), "analysis selected word");
             Equal("стали", WordAnalysis.WordAt(text, 4, 6), "analysis selection with a space");

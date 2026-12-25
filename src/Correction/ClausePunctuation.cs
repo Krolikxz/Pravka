@@ -60,7 +60,9 @@ namespace Pravka
             {
                 if (settings.ProtectedWord(m.Value)) return null;
                 var word = new SyntaxWord(m);
-                if (!word.NormalCase || word.Forms.Length == 0) return null;
+                // A known domain noun may occur inside a clause even without
+                // a morphology entry. Never infer its case or agreement here.
+                if (!word.NormalCase || (word.Forms.Length == 0 && !DomainLexicon.IsNoun(word.Lower))) return null;
                 tokens.Add(word);
             }
             return new ClausePunctuation(text, tokens.ToArray()).Parse(out statement);
