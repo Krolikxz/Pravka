@@ -89,6 +89,11 @@ namespace Pravka
                 "когда мы закончим созвон я пришлю отчёт", defaults, true, true), "clause with domain noun");
             Equal("Не завершай процесс.", combined.Apply("не завещай процесс", defaults, true, true), "context with Windows");
             Equal("Жду аппрув.", combined.Apply("жду аппурв", defaults, true, true), "typo with Windows");
+            foreach (string title in new[] { "Пайтон", "Пайтоне", "Госам", "Жизово", "Вотсапе", "Пингану", "Разбан", "Хеллоу" })
+            {
+                Equal(title, combined.Apply(title, options, true, true), "title term " + title);
+                Equal(title + " ", combined.Apply(title + " ", options, false, true), "live title term " + title);
+            }
             foreach (string text in new[] { "Press any key.", "Нажми next.", "Расширение exe." })
                 Equal(text, combined.Apply(text, defaults, true, true), "English before period " + text);
         }
