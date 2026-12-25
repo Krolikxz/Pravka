@@ -1,0 +1,331 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
+
+namespace Pravka
+{
+    internal static partial class Tests
+    {
+        private static void Live(string input, string expected)
+        {
+            var result = engine.Apply(input, defaults, false, true);
+            Equal(expected, result, input);
+            var edit = Edit.Difference(input, result);
+            if (input != expected)
+            {
+                Equal(true, edit != null, "applicable " + input);
+                if (edit != null)
+                    Equal(expected, input.Substring(0, input.Length - edit.OldText.Length) + edit.NewText, "patch");
+            }
+        }
+
+        private static void Full(string input, string expected)
+        {
+            var result = engine.Apply(input, defaults, true, true);
+            Equal(expected, result, input);
+            Equal(expected, engine.Apply(expected, defaults, true, true), "idempotent " + input);
+        }
+
+        private static void Language()
+        {
+            Live("всмысле ", "В смысле ");
+            Live("ВсмЫсле ", "ВсмЫсле ");
+            Live("Всмысле?", "В смысле?");
+            Live("ВСМЫСЛЕ!", "В СМЫСЛЕ!");
+            Live("Это всмысле ", "Это в смысле ");
+            Live("А всмысле ", "А в смысле ");
+            Live("В смысле  ", "В смысле? ");
+            Live("всмысле  ", "В смысле? ");
+            Live("всмысли ", "В смысле ");
+            Live("Я незнаю ", "Я не знаю ");
+            Live("Я не знаю восколько ", "Я не знаю, во сколько ");
+            Live("Я не знаю во сколько ", "Я не знаю, во сколько ");
+            Live("Я досихпор ", "Я до сих пор ");
+            Live("Я впринципе ", "Я в принципе ");
+            Live("Попробуй ещераз ", "Попробуй ещё раз ");
+            Live("Я врятли ", "Я вряд ли ");
+            Live("У тебя чтоли ", "У тебя что ли ");
+            Live("Давай подругому ", "Давай по-другому ");
+            Live("Всё попрежнему ", "Всё по-прежнему ");
+            Live("Всёравно ", "Всё равно ");
+            Live("Какойнибудь ", "Какой-нибудь ");
+            Live("Посмотри @всмысле ", "Посмотри @всмысле ");
+            Live("https://пример.рф/всмысле ", "https://пример.рф/всмысле ");
+            Live("Метка всмысле_2 ", "Метка всмысле_2 ");
+            Live("Имя всмысле.рф ", "Имя всмысле.рф ");
+            Live("Адрес всмысле@example.org ", "Адрес всмысле@example.org ");
+            foreach (string valid in new[] { "тоже", "также", "зато", "чтобы", "сначала", "насчёт",
+                "вовремя", "оттого", "несмотря", "сними", "передней", "передним", "назавтра",
+                "сума", "сутра", "снами", "нечего", "неплохо", "незачем", "налету", "неважно" })
+                Equal(valid, engine.Apply(valid, new Settings { Punctuation = false, Capitals = false },
+                    false, true), "do not split " + valid);
+            Live("Зато ", "Зато ");
+            Live("Чтобы ", "Чтобы ");
+            Full("всмысле", "В смысле?");
+            Full("всмысле слова", "В смысле слова.");
+            Full("я незнаю восколько ты придёшь", "Я не знаю, во сколько ты придёшь.");
+            Full("восколько встречаемся", "Во сколько встречаемся?");
+            Full("я досихпор незнаю", "Я до сих пор не знаю.");
+            Full("я всетаки немогу прийти", "Я всё-таки не могу прийти.");
+            Full("впринципе я непричём", "В принципе я ни при чём.");
+            Full("Я тоже хочу сначала попробовать", "Я тоже хочу сначала попробовать.");
+            Equal("всмысле ", engine.Apply("всмысле ", new Settings { Exceptions = "всмысле" }, false, true), "phrase exception");
+            Equal("всмысле ", engine.Apply("всмысле ", new Settings { Spelling = false, Capitals = false }, false, true), "spelling off");
+            Live("превет ", "Привет ");
+            Live("привет ", "Привет ");
+            Live("Привет как ", "Привет, как ");
+            Live("Привет, как дела  ", "Привет, как дела? ");
+            Live("Привет, как дела\u00a0 ", "Привет, как дела? ");
+            Live("Скажи, пожалуйста как ", "Скажи, пожалуйста, как ");
+            Live("Нет спасибо ", "Нет, спасибо ");
+            Live("Я позвоню когда ", "Я позвоню, когда ");
+            Live("Спасибо большое  ", "Спасибо большое. ");
+            Live("Договорились  ", "Договорились. ");
+            Live("Привет ,", "Привет,");
+            Live("Привет,как ", "Привет, как ");
+            Live("првиет!", "Привет!");
+            Live("СПАСИБА.", "СПАСИБО.");
+            Live("Я думаю что ", "Я думаю, что ");
+            Live("Я знаю, что ", "Я знаю, что ");
+            Live("Я принёс то что ", "Я принёс то что ");
+            Live("Я приду если ", "Я приду, если ");
+            Live("Даже если ", "Даже если ");
+            Live("Спасибо что ", "Спасибо, что ");
+            Live("Я ушёл потому что ", "Я ушёл, потому что ");
+            Live("Хочу но ", "Хочу, но ");
+            Live("Я хочу чтобы ", "Я хочу, чтобы ");
+            Live("Уже здесь. спасиба ", "Уже здесь. Спасибо ");
+            Live("Не знаю когда ", "Не знаю, когда ");
+            Live("В тексте раставляются ", "В тексте расставляются ");
+            Live("Тут ктото ", "Тут кто-то ");
+            Live("И досвидания!", "И до свидания!");
+            Live("Привет, @превет ", "Привет, @превет ");
+            Live("https://пример.рф/превет ", "https://пример.рф/превет ");
+            Live("Имя_превет ", "Имя_превет ");
+            Live("превет123 ", "превет123 ");
+            Live("превет@example.com ", "превет@example.com ");
+            Live("слово-превет ", "слово-превет ");
+            Live("Hello world  ", "Hello world  ");
+            Live("👋 превет ", "👋 привет ");
+            Live("   ", "   ");
+            Live("", "");
+            Live("Пока!  ", "Пока!  ");
+            Live("превет\u00a0", "Привет\u00a0");
+            Full("превет как дела", "Привет, как дела?");
+            Full("я думаю что севодня всё будет харашо", "Я думаю, что сегодня всё будет хорошо.");
+            Full("где ты сейчас", "Где ты сейчас?");
+            Full("я знаю что ты придёшь. спасиба!", "Я знаю, что ты придёшь. Спасибо!");
+            Full("превет,мир!", "Привет, мир!");
+            Full("завтро позвоню потому что уже поздно", "Завтра позвоню, потому что уже поздно.");
+            Full("я люблю море но не люблю жару", "Я люблю море, но не люблю жару.");
+            Full("как у тебя дела", "Как у тебя дела?");
+            Full("скажи пожалуйста где ты", "Скажи, пожалуйста, где ты?");
+            Full("превет как дела? я думаю что севодня всё будет харашо",
+                "Привет, как дела? Я думаю, что сегодня всё будет хорошо.");
+            Full("первая строка\r\nвторая строка", "Первая строка\r\nВторая строка.");
+            Full("вот https://домен.рф/превет", "Вот https://домен.рф/превет");
+            Equal("привет ", engine.Apply("превет ", defaults, false, false), "cut off prefix");
+            var options = new Settings { Spelling = false, Capitals = false, DoubleSpace = false };
+            Equal("превет  ", engine.Apply("превет  ", options, false, true), "options");
+            options.Punctuation = false;
+            Equal("я знаю что ", engine.Apply("я знаю что ", options, false, true), "commas disabled");
+            options = new Settings { Exceptions = "превет, тест", ExcludedApps = "Foo, bar.exe" };
+            Equal("превет ", engine.Apply("превет ", options, false, true), "exceptions");
+            Equal(true, options.Excluded("foo"), "exclude process");
+            Equal(true, options.Excluded("Bar"), "exclude exe");
+            Equal(false, options.Excluded("Bar2"), "exact name");
+            Equal(true, WindowsSpelling.OneEdit("автмообиль", "автомобиль"), "transpose");
+            Equal(true, WindowsSpelling.OneEdit("мессто", "место"), "delete");
+            Equal(true, WindowsSpelling.OneEdit("тт", "тут"), "insert");
+            Equal(true, WindowsSpelling.OneEdit("малоко", "молоко"), "replace");
+            Equal(false, WindowsSpelling.OneEdit("малако", "молоко"), "ambiguous");
+            Equal(null, Edit.Difference("ух😀 ", "Ах😀 "), "emoji guard");
+            foreach (char c in " \u00a0.,:;!?") Equal(true, LiveCorrection.IsDelimiter(c), "delimiter " + c);
+            foreach (char c in "ABCЯё1\r\n\t-") Equal(false, LiveCorrection.IsDelimiter(c), "not delimiter " + c);
+            Equal(false, LiveCorrection.EndsWord("Rjhf,"), "comma within a layout mistake");
+            Equal(true, LiveCorrection.EndsWord("Rjhf,km "), "layout token complete");
+            Equal(true, LiveCorrection.EndsWord("превет,"), "Russian comma");
+            Equal(true, LiveCorrection.EndsWord("превет!"), "Russian exclamation");
+            var app = new Settings();
+            const string chosen = @"C:\Example\TextEditor.exe";
+            Equal(false, app.Permits(chosen), "opt in first");
+            app.AllowedApps = chosen + @"|C:\Example\Another.exe|C:\Example\keepass.exe";
+            Equal(true, app.Copy().Permits(chosen.ToLowerInvariant()), "permitted path");
+            Equal(false, app.Permits(@"D:\Example\TextEditor.exe"), "different executable");
+            Equal(false, app.Permits("TextEditor.exe"), "bare name");
+            Equal(false, app.Permits(@"C:\Example\keepass.exe"), "blocked by default");
+            app.ExcludedApps = "texteditor";
+            Equal(false, app.Permits(chosen), "exclusions first");
+            Equal(true, app.Permits(@"C:\Example\Another.exe"), "second path");
+            app.AllowedApps = @"C:TextEditor.exe|\TextEditor.exe";
+            app.ExcludedApps = "";
+            Equal(false, app.Permits(@"C:TextEditor.exe"), "drive-relative name");
+            Equal(false, app.Permits(@"\TextEditor.exe"), "root-relative name");
+        }
+
+        private static void LayoutAndCase()
+        {
+            Live("Карабль ", "Корабль ");
+            Live("Вижу Карабль ", "Вижу Корабль ");
+            Live("Вижу карабль ", "Вижу корабль ");
+            Live("Вижу КАРАБЛЬ!", "Вижу КОРАБЛЬ!");
+            Live("Карабли ", "Корабли ");
+            Live("Мой КаРаБль ", "Мой КаРаБль ");
+            Live("ckjdj ", "Слово ");
+            Live("Это ckjdj ", "Это слово ");
+            Live("Ckjdj ", "Слово ");
+            Live("CKJDJ ", "СЛОВО ");
+            Live("ckjdj, ", "Слово, ");
+            Live("Rjhf,km ", "Корабль ");
+            Live("rjhf,km ", "Корабль ");
+            Live("Там Rjhf,km! ", "Там Корабль! ");
+            Live("Там RJHF<KM ", "Там КОРАБЛЬ ");
+            Live("Там Rfhf,km ", "Там Корабль ");
+            Live("Ghbdtn ", "Привет ");
+            Live("Привет rfr ", "Привет, как ");
+            Live("Привет, как ltkf  ", "Привет, как дела? ");
+            Live("Я k.,k. ", "Я люблю ");
+            Live("Я k.,k.!", "Я люблю!");
+            Live("ctujlyz ", "Сегодня ");
+            Live("Cgfcb,j ", "Спасибо ");
+            Live("Тест ckjdj\u00a0", "Тест слово\u00a0");
+            Live("ckjdj после ", "ckjdj после ");
+            Live("Rjhf,km затем ckjdj ", "Rjhf,km затем слово ");
+            Full("Ghbdtn rfr ltkf", "Привет, как дела?");
+            Full("Карабль и ckjdj", "Корабль и слово.");
+            Full("Это Rjhf,km, а это ckjdj", "Это Корабль, а это слово.");
+            Full("ckjdj. Rjhf,km!", "Слово. Корабль!");
+            Full("Карабль. карабль.", "Корабль. Корабль.");
+            foreach (string input in new[] {
+                "hello", "Hello", "world", "Windows", "hello world", "Microsoft", "GitHub", "OpenAI",
+                "iPhone", "HTML", "CPU", "her", "hey", "the", "test", "just", "it", "in", "RjHf,km",
+                "ckjdj.com", "https://example.com/ckjdj", "name@ckjdj.ru", "ckjdj@example.com", "@ckjdj",
+                "#ckjdj", "ckjdj_1", "ckjdj2", "id-ckjdj", @"C:\ckjdj", "ckjdj.txt", "foo.ckjdj",
+                "a/ckjdj", "ckjdjБ", "Пckjdj", "file_Карабль", "Карабль.рф", "Карабль@example.com" })
+            {
+                Live(input + " ", input + " ");
+                Equal(input, engine.Apply(input, defaults, true, true), "unchanged token " + input);
+            }
+            var options = new Settings { Capitals = false, Punctuation = false, Windows = false };
+            Equal("слово", engine.Apply("ckjdj", options, true, true), "layout offline");
+            Equal("Корабль", engine.Apply("Rjhf,km", options, true, true), "layout punctuation key");
+            Equal("Корабль", engine.Apply("Карабль", options, true, true), "title offline");
+            Equal("ckjdj ", engine.Apply("ckjdj ", options, false, false), "cut off layout");
+            options.Exceptions = "Карабль, ckjdj";
+            Equal("Карабль ckjdj", engine.Apply("Карабль ckjdj", options, true, true), "user exclusions");
+            options.Exceptions = "корабль";
+            Equal("Rjhf,km", engine.Apply("Rjhf,km", options, true, true), "target exclusion");
+            options.Exceptions = "";
+            options.Layout = false;
+            Equal("ckjdj Rjhf,km Корабль", engine.Apply("ckjdj Rjhf,km Карабль", options, true, true), "layout disabled");
+            options.Spelling = false;
+            options.Layout = true;
+            Equal("слово Карабль", engine.Apply("ckjdj Карабль", options, true, true), "independent options");
+            Equal(null, Edit.Difference("ckjdj ", "a "), "no Latin output in live edits");
+            Equal(null, Edit.Difference("@ckjdj ", "слово "), "identifier guard");
+        }
+
+        private static void PhraseSpacing()
+        {
+            Live("на самомделе ", "На самом деле ");
+            Live("насамом деле ", "На самом деле ");
+            Live("Это на самомделе ", "Это на самом деле ");
+            Live("Это насамом деле!", "Это на самом деле!");
+            Live("На самомделе,", "На самом деле,");
+            Live("НА САМОМДЕЛЕ ", "НА САМОМ ДЕЛЕ ");
+            Live("НАСАМОМ ДЕЛЕ ", "НА САМОМ ДЕЛЕ ");
+            Live("Я на\u00a0самомделе ", "Я на\u00a0самом деле ");
+            Live("На самомделе  ", "На самом деле. ");
+            Live("Мы до сихпор ", "Мы до сих пор ");
+            Live("Мы досих пор ", "Мы до сих пор ");
+            Live("Проверь на всякийслучай ", "Проверь на всякий случай ");
+            Live("В томчисле ", "В том числе ");
+            Live("По крайнеймере ", "По крайней мере ");
+            Live("Ни вкоемслучае ", "Ни в коем случае ");
+            Live("Вто же время ", "В то же время ");
+            Live("В тоже время ", "В то же время ");
+            Live("С днемрождения!", "С днём рождения!");
+            Live("Это на самом деле ", "Это на самом деле ");
+            Live("Это насамомделе ", "Это на самом деле ");
+            Live("Только самомделе ", "Только самомделе ");
+            Live("Я тоже ", "Я тоже ");
+            Live("Я наса момделе ", "Я наса момделе ");
+            Live("Это на, самомделе ", "Это на, самомделе ");
+            Live("Это на\r\nсамомделе ", "Это на\r\nСамомделе ");
+            Live("Это на самомДеле ", "Это на самомДеле ");
+            Live("Это @на самомделе ", "Это @на самомделе ");
+            Live("Это на самомделе.рф ", "Это на самомделе.рф ");
+            Live("Это на самомделе_1 ", "Это на самомделе_1 ");
+            Live("Это на самомделе было ", "Это на самомделе было ");
+            Full("на самомделе всё хорошо", "На самом деле всё хорошо.");
+            Full("насамом деле всё хорошо", "На самом деле всё хорошо.");
+            Full("я думаю что на самомделе всё так", "Я думаю, что на самом деле всё так.");
+            Full("это насамом деле так. мы до сихпор ждём", "Это на самом деле так. Мы до сих пор ждём.");
+            Full("это «на самомделе»", "Это «на самом деле»");
+            var options = new Settings { Capitals = false, Punctuation = false };
+            Equal("на самом деле", engine.Apply("на самомделе", options, true, true), "manual lower case");
+            Equal("на самом деле ", engine.Apply("насамом деле ", options, false, true), "live lower case");
+            Equal("на\r\nсамомделе", engine.Apply("на\r\nсамомделе", options, true, true), "line break");
+            Equal("на\tсамомделе", engine.Apply("на\tсамомделе", options, true, true), "tab");
+            Equal("на  самомделе", engine.Apply("на  самомделе", options, true, true), "existing double space");
+            Equal("на самомделе ", engine.Apply("на самомделе ", options, false, false), "partial first token");
+            options.Exceptions = "самомделе";
+            Equal("на самомделе ", engine.Apply("на самомделе ", options, false, true), "except last part");
+            options.Exceptions = "насамом";
+            Equal("насамом деле ", engine.Apply("насамом деле ", options, false, true), "except first part");
+            options.Exceptions = "";
+            options.Spelling = false;
+            Equal("на самомделе ", engine.Apply("на самомделе ", options, false, true), "live spelling off");
+            Equal("насамом деле", engine.Apply("насамом деле", options, true, true), "manual spelling off");
+        }
+
+        private static int CheckMissingSpaces(string phrase, Settings options)
+        {
+            string[] words = phrase.Split(' ');
+            if (words.Length < 3 || phrase.Contains("-")) return 0;
+            // Each bit represents a space that remained in the input. Omit the
+            // fully joined and the fully spaced forms, both tested separately.
+            int allSpaces = (1 << (words.Length - 1)) - 1;
+            for (int mask = 1; mask < allSpaces; mask++)
+            {
+                string input = words[0];
+                for (int i = 1; i < words.Length; i++)
+                    input += ((mask & (1 << (i - 1))) == 0 ? "" : " ") + words[i];
+                Equal(phrase, engine.Apply(input, options, true, true), "whole phrase " + input);
+                Equal(phrase + " ", engine.Apply(input + " ", options, false, true), "live phrase " + input);
+                Equal(true, Edit.Difference(input + " ", phrase + " ") != null, "applicable phrase " + input);
+            }
+            return allSpaces - 1;
+        }
+
+        private static void BuiltInDictionary()
+        {
+            var options = new Settings { Capitals = false, Punctuation = false };
+            int count = 0;
+            int variants = 0;
+            var phrases = new HashSet<string>();
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ru.txt"))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    string[] parts = line.Split('=');
+                    if (phrases.Add(parts[0])) variants += CheckMissingSpaces(parts[0], options);
+                    Equal(parts[0], engine.Apply(parts[0], options, true, true), "unchanged " + parts[0]);
+                    foreach (string word in parts[1].Split(' '))
+                    {
+                        Equal(parts[0] + " ", engine.Apply(word + " ", options, false, true), word);
+                        Equal(true, Edit.Difference(word + " ", parts[0] + " ") != null, "applicable " + word);
+                        count++;
+                    }
+                }
+            }
+            Console.WriteLine("Built-in replacements: " + count);
+            Console.WriteLine("Partial phrase variants: " + variants);
+        }
+    }
+}

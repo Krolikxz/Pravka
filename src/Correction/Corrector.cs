@@ -8,51 +8,6 @@ using System.Text.RegularExpressions;
 
 namespace Pravka
 {
-    internal sealed class Settings
-    {
-        public bool Spelling = true, Layout = true, Capitals = true, Punctuation = true, DoubleSpace = true, Windows = true;
-        public bool SwitchToRussian = true;
-        public bool AutoUpdates = true;
-        public string Exceptions = "";
-        public string ExcludedApps = "";
-        // Full paths only. A vertical bar is not legal in a Windows file name.
-        public string AllowedApps = "";
-        public string Scope
-        {
-            get { return AllowedApps.Length == 0 ? "Только в окне «Правки»" : "В окне и выбранных программах"; }
-        }
-
-        internal bool Permits(string path)
-        {
-            if (String.IsNullOrEmpty(path) || !Path.IsPathRooted(path) || Path.GetPathRoot(path).Length < 3 ||
-                !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
-            string name = Path.GetFileNameWithoutExtension(path);
-            return !Excluded(name) && !Target.Restricted(name) &&
-                AllowedApps.Split('|').Contains(path, StringComparer.OrdinalIgnoreCase);
-        }
-
-        public Settings Copy() { return (Settings)MemberwiseClone(); }
-
-        public bool Excluded(string processName)
-        {
-            foreach (string token in ExcludedApps.Split(',', ';', '\r', '\n'))
-            {
-                string app = token.Trim();
-                if (String.Equals(app, processName, StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(app, processName + ".exe", StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
-
-        public bool ProtectedWord(string word)
-        {
-            foreach (string item in Exceptions.Split(',', ';', '\r', '\n', ' ', '\t'))
-                if (String.Equals(word, item, StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-    }
-
     internal sealed class Corrector
     {
         private readonly WindowsSpelling dictionary;
