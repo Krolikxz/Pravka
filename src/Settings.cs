@@ -12,6 +12,7 @@ namespace Pravka
     {
         public bool Spelling = true, Layout = true, Capitals = true, Punctuation = true, DoubleSpace = true, Windows = true;
         public bool SwitchToRussian = true;
+        public bool Syntax = true;
         public bool LearnFromUndo = true;
         public bool AutoUpdates = true;
         private string exceptions = "";
@@ -89,6 +90,7 @@ namespace Pravka
                     switch (line.Substring(0, i))
                     {
                         case "spelling": settings.Spelling = value != "False"; break;
+                        case "syntax": settings.Syntax = value != "False"; break;
                         case "windows": settings.Windows = value != "False"; break;
                         case "layout": settings.Layout = value != "False"; break;
                         case "switchToRussian": settings.SwitchToRussian = value != "False"; break;
@@ -119,7 +121,7 @@ namespace Pravka
             File.WriteAllLines(file, new[] {
                 "spelling=" + s.Spelling, "windows=" + s.Windows, "layout=" + s.Layout, "capitals=" + s.Capitals,
                 "switchToRussian=" + s.SwitchToRussian, "punctuation=" + s.Punctuation, "doubleSpace=" + s.DoubleSpace,
-                "autoUpdates=" + s.AutoUpdates, "learnFromUndo=" + s.LearnFromUndo,
+                "autoUpdates=" + s.AutoUpdates, "learnFromUndo=" + s.LearnFromUndo, "syntax=" + s.Syntax,
                 "words=" + s.Exceptions, "apps=" + s.ExcludedApps,
                 "allowedPaths=" + s.AllowedApps
             }, Encoding.UTF8);

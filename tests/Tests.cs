@@ -32,6 +32,8 @@ namespace Pravka
                 File.WriteAllLines(file, new[] { "apps=Example.exe", "layout=False", "words=слово" }, Encoding.UTF8);
                 var previous = Preferences.Load(file);
                 Equal(true, previous.LearnFromUndo, "undo learning default");
+                Equal(true, previous.Syntax, "sentence agreement default");
+                previous.Syntax = false;
                 previous.LearnFromUndo = false;
                 Equal("", previous.AllowedApps, "no permissions inferred from old settings");
                 Equal(true, previous.Excluded("Example"), "legacy exclusion");
@@ -40,6 +42,7 @@ namespace Pravka
                 Preferences.Save(previous, file);
                 var loaded = Preferences.Load(file);
                 Equal(false, loaded.Copy().LearnFromUndo, "undo learning opt-out saved");
+                Equal(false, loaded.Copy().Syntax, "sentence agreement opt-out saved");
                 Equal(true, loaded.Permits(editor), "save full path including equals");
                 Equal(false, loaded.Permits(@"C:\Tools\Example.exe"), "saved exclusion wins");
                 Equal(true, loaded.ProtectedWord("слово"), "word exception preserved");
@@ -267,7 +270,12 @@ namespace Pravka
             Updates();
             ApplicationPreferences();
             MorphologyChecks();
+            InflectionChecks();
             WordAnalysisChecks();
+            SentenceAnalysisChecks();
+            SyntaxChecks();
+            PunctuationChecks();
+            ConjunctionChecks();
             Language();
             Context();
             ReflexiveEndings();
@@ -344,6 +352,10 @@ namespace Pravka
                 Render(new Exclusions(new Settings()), "Exclusions");
                 var readings = Morphology.Analyze("стали");
                 Render(new WordAnalysis("стали", readings, MorphContext.Preferred(readings, "из", null)), "WordAnalysis");
+                Render(new SentenceAnalysis(SentenceSyntax.Explain("Новая программа работают.", new Settings())),
+                    "SentenceAnalysis");
+                Render(new SentenceAnalysis(SentenceSyntax.Explain("Книга которую ты дал лежит на столе.", new Settings())),
+                    "ClausePunctuation");
             }
             Console.WriteLine("Checks: " + total + ", failures: " + failures);
             return failures == 0 ? 0 : 1;

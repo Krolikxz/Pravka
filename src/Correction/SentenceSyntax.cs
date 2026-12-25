@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Pravka
+{
+    internal sealed class SyntaxLink
+    {
+        internal readonly string Role, Word, Detail;
+
+        internal SyntaxLink(string role, string word, string detail)
+        {
+            Role = role;
+            Word = word;
+            Detail = detail;
+        }
+    }
+
+    internal sealed class SentenceReport
+    {
+        internal string Text, Suggestion, Note;
+        internal readonly List<SyntaxLink> Links = new List<SyntaxLink>();
+    }
+
+    // Analyze complete short clauses only. The dialog and the correction
+    // engine use the same parse. No text is retained between calls.
+    internal static class SentenceSyntax
+    {
+        private static readonly char[] Stops = ".!?…\r\n".ToCharArray();
+        private static readonly Regex Simple = new Regex(
+            @"\A[а-яёА-ЯЁ]{1,40}(?:[ \u00a0][а-яёА-ЯЁ]{1,40}){1,9}[.!?…]*\z");
+        private static readonly Regex Word = new Regex(@"[а-яёА-ЯЁ]+");
+
+        private static bool Space(char c) { return c == ' ' || c == '\u00a0' || c == '\t'; }
+
+        internal static string Apply(string text, Settings settings, bool whole, bool atStart, bool doubleSpace,
+            out bool statement)
+        {
+            statement = false;
+            int limit = text.Length;
+            while (limit > 0 && Space(text[limit - 1])) limit--;
+            if (limit == 0 || (!whole && !doubleSpace && Array.IndexOf(Stops, text[limit - 1]) < 0)) return text;
+            var protection = new TextProtection(text);
+            StringBuilder output = null;
+            int consumed = 0;
+            for (int pos = 0; pos < limit; )
+            {
+                int start = pos;
+                bool boundary = start == 0 ? atStart : Space(text[start]) ||
+                    text[start - 1] == '\r' || text[start - 1] == '\n';
+                int stop = text.IndexOfAny(Stops, start);
+                int end = stop < 0 ? limit : stop;
+                pos = stop < 0 ? limit : stop + 1;
+                if (stop >= 0 && text[stop] != '\r' && text[stop] != '\n')
+                {
+                    while (pos < limit && ".!?…".IndexOf(text[pos]) >= 0) pos++;
+                    end = pos;
+                    if (pos < limit && !Char.IsWhiteSpace(text[pos])) continue;
+                }
+                if (!boundary || (!whole && end != limit)) continue;
+                while (start < end && Space(text[start])) start++;
+                while (end > start && Space(text[end - 1])) end--;
+                if (end - start < 3 || end - start > Snapshot.Limit || protection.At(start) ||
+                    protection.At(end - 1)) continue;
+                string fragment = text.Substring(start, end - start);
+                bool declarative = false;
+                var report = settings.Punctuation ? ClausePunctuation.Analyze(fragment, settings, out declarative) : null;
+                if (end == limit) statement = declarative;
+                if (report == null && settings.Spelling && settings.Syntax && Simple.IsMatch(fragment))
+                    report = Analyze(fragment, settings);
+                if (report == null || report.Suggestion == null) continue;
+                if (output == null) output = new StringBuilder(text.Length);
+                output.Append(text, consumed, start - consumed).Append(report.Suggestion);
+                consumed = end;
+            }
+            if (output == null) return text;
+            string result = output.Append(text, consumed, text.Length - consumed).ToString();
+            return !whole && Edit.Difference(text, result) == null ? text : result;
+        }
+
+        internal static SentenceReport Explain(string text, Settings settings)
+        {
+            text = (text ?? "").Trim();
+            bool statement;
+            var punctuation = ClausePunctuation.Analyze(text, settings, out statement);
+            if (punctuation != null) return punctuation;
+            if (text.Length > Snapshot.Limit || !Simple.IsMatch(text))
+                return new SentenceReport { Text = text, Note =
+                    "Выберите простое предложение из 2–10 слов или короткое сложное предложение с союзом." };
+            return Analyze(text, settings);
+        }
+
+        private static SentenceReport Analyze(string text, Settings settings)
+        {
+            var report = new SentenceReport { Text = text };
+            var tokens = new List<SyntaxWord>();
+            foreach (Match m in Word.Matches(text))
+            {
+                if (settings.ProtectedWord(m.Value))
+                {
+                    report.Note = "В предложении есть слово из списка исключений.";
+                    return report;
+                }
+                var token = new SyntaxWord(m);
+                if (!token.NormalCase || token.Forms.Length == 0)
+                {
+                    report.Note = "Не удалось надёжно разобрать слово «" + token.Text + "».";
+                    return report;
+                }
+                tokens.Add(token);
+            }
+            var clause = new SyntaxClause(tokens.ToArray());
+            if (!clause.Parse())
+            {
+                report.Note = clause.Reason ?? "Не удалось однозначно определить связи между словами. Текст сохранён.";
+                return report;
+            }
+            var result = new StringBuilder(text);
+            foreach (var token in tokens)
+                report.Links.Add(new SyntaxLink(token.Role, token.Text, token.Detail));
+            for (int i = tokens.Count - 1; i >= 0; i--)
+            {
+                var t = tokens[i];
+                if (t.Replacement == null) continue;
+                result.Remove(t.Start, t.Text.Length).Insert(t.Start, t.Replacement);
+            }
+            if (clause.Reasons.Count > 0)
+            {
+                report.Suggestion = result.ToString();
+                report.Note = String.Join(" ", clause.Reasons);
+            }
+            else report.Note = clause.Reason ?? "В разобранных связях ошибок согласования и управления не найдено.";
+            return report;
+        }
+    }
+
+    internal sealed class SyntaxWord
+    {
+        internal readonly int Start;
+        internal readonly string Text, Lower;
+        internal readonly MorphReading[] Forms;
+        internal readonly bool NormalCase;
+        internal string Role, Detail, Replacement;
+
+        internal SyntaxWord(Match token)
+        {
+            Text = token.Value;
+            Start = token.Index;
+            Lower = Text.ToLowerInvariant();
+            NormalCase = Text == Lower || Text == Text.ToUpperInvariant() ||
+                Text == Char.ToUpperInvariant(Lower[0]) + Lower.Substring(1);
+            Forms = Morphology.Analyze(Lower).Where(r => r.Standard && !r.Has("Abbr") &&
+                !r.Has("Arch") && !r.Has("Infr")).ToArray();
+        }
+
+        internal void Describe(string role, string detail)
+        {
+            Role = role;
+            Detail = detail;
+        }
+
+        // Every viable source reading must yield the same spelling.
+        internal bool Change(IEnumerable<MorphReading> sources, params string[] features)
+        {
+            string unique = null;
+            foreach (var source in sources)
+            {
+                string form = Morphology.Inflect(source, features);
+                if (form == null || (unique != null && form != unique)) return false;
+                unique = form;
+            }
+            if (unique == null || unique == Lower) return false;
+            if (Text == Text.ToUpperInvariant()) unique = unique.ToUpperInvariant();
+            else if (Char.IsUpper(Text[0])) unique = Char.ToUpperInvariant(unique[0]) + unique.Substring(1);
+            Replacement = unique;
+            return true;
+        }
+    }
+}

@@ -43,7 +43,7 @@ namespace Pravka
                 case "присядь": case "присядьте": case "садись": case "садитесь":
                     return true;
                 default: return CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal) ||
-                    ReflexiveVerbs.CanStart(word);
+                    ReflexiveVerbs.CanStart(word) || ConjunctionSyntax.CanStart(word);
             }
         }
 
@@ -107,7 +107,8 @@ namespace Pravka
                 string result = original.Remove(i + 4, 1);
                 return punctuation && original[i - 1] != ',' ? result.Insert(i, ",") : result;
             }
-            return null;
+            return ConjunctionSyntax.Match(original, phrase, SentenceStart(text, start, atStart),
+                SentenceEnd(text, end, whole, punctuation && settings.DoubleSpace), punctuation);
         }
     }
 }

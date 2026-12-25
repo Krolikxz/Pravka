@@ -9,12 +9,13 @@ namespace Pravka
     {
         internal readonly TextBox Editor;
         internal readonly SoftButton UpdateButton;
-        private readonly SoftButton state, check, copy, editorAction;
+        private readonly SoftButton state, check, copy, editorAction, sentenceAction;
         private readonly Label tip, scope;
         private readonly Settings settings;
         private readonly Action save;
         private readonly string hint;
         private bool paused;
+        private int editorRevision;
 
         public MainWindow(Settings options, Icon icon, bool hasShortcut, bool dictionary, Action toggle, Action onSave)
         {
@@ -43,7 +44,10 @@ namespace Pravka
             state.Click += delegate { toggle(); };
 
             var editCard = new Card(this, 20, 81, 452, 231);
-            Theme.Label(editCard, "Проверка текста", 17, 10, 248, 32, 12, Theme.Ink, true);
+            Theme.Label(editCard, "Проверка текста", 17, 10, 164, 32, 12, Theme.Ink, true);
+            sentenceAction = new SoftButton(editCard, "Разбор фразы", 183, 10, 126, 32, Color.White, Theme.Blue);
+            sentenceAction.Visible = false;
+            sentenceAction.Click += delegate { AnalyzeSentence(); };
             editorAction = new SoftButton(editCard, "Взять пример", 309, 10, 128, 32, Color.White, Theme.Blue);
             var input = new Card(editCard, 18, 52, 416, 106);
             Editor = new TextBox { Multiline = true, AcceptsReturn = true, WordWrap = true, MaxLength = 10000,
@@ -64,8 +68,10 @@ namespace Pravka
             check.Enabled = copy.Enabled = clear.Enabled = false;
             Editor.TextChanged += delegate
             {
+                editorRevision++;
                 bool any = Editor.TextLength > 0;
                 placeholder.Visible = !any && !Editor.Focused;
+                sentenceAction.Visible = any;
                 if (editorAction.Enabled) editorAction.Text = any ? "Разбор слова" : "Взять пример";
                 check.Enabled = copy.Enabled = clear.Enabled = any;
                 copy.Text = "Копировать";
@@ -100,22 +106,28 @@ namespace Pravka
                     if (dialog.ShowDialog(this) == DialogResult.OK) save();
             };
             var spelling = new Option(rules, "Исправлять опечатки", 43, settings.Spelling);
-            var layout = new Option(rules, "Исправлять раскладку EN → RU", 74, settings.Layout);
-            var switchLayout = new Option(rules, "Переключать клавиатуру на русский", 105, settings.SwitchToRussian);
+            var syntax = new Option(rules, "Проверять согласование и падежи", 70, settings.Syntax);
+            syntax.Enabled = spelling.Checked;
+            var layout = new Option(rules, "Исправлять раскладку EN → RU", 97, settings.Layout);
+            var switchLayout = new Option(rules, "Переключать клавиатуру на русский", 124, settings.SwitchToRussian);
             switchLayout.Enabled = layout.Checked;
             var windows = new Option(rules, dictionary ? "Использовать словарь Windows" :
-                "Словарь Windows недоступен", 136, settings.Windows && dictionary);
-            var capitals = new Option(rules, "Начинать предложение с заглавной", 167, settings.Capitals);
-            var punctuation = new Option(rules, "Расставлять запятые и пробелы", 198, settings.Punctuation);
-            var period = new Option(rules, "Точка или «?» по двойному пробелу", 229, settings.DoubleSpace);
+                "Словарь Windows недоступен", 151, settings.Windows && dictionary);
+            var capitals = new Option(rules, "Начинать предложение с заглавной", 178, settings.Capitals);
+            var punctuation = new Option(rules, "Расставлять запятые и пробелы", 205, settings.Punctuation);
+            var period = new Option(rules, "Точка или «?» по двойному пробелу", 232, settings.DoubleSpace);
+            foreach (var option in new[] { spelling, syntax, layout, switchLayout, windows, capitals, punctuation, period })
+                option.Height = 27;
             windows.Enabled = (spelling.Checked || layout.Checked) && dictionary;
             period.Enabled = punctuation.Checked;
             spelling.CheckedChanged += delegate
             {
                 settings.Spelling = spelling.Checked;
+                syntax.Enabled = spelling.Checked;
                 windows.Enabled = (spelling.Checked || layout.Checked) && dictionary;
                 save();
             };
+            syntax.CheckedChanged += delegate { settings.Syntax = syntax.Checked; save(); };
             layout.CheckedChanged += delegate
             {
                 settings.Layout = layout.Checked;
@@ -140,6 +152,44 @@ namespace Pravka
             ResumeLayout(false);
         }
 
+        private void SetAnalysisBusy(SoftButton busy)
+        {
+            editorAction.Enabled = sentenceAction.Enabled = busy == null;
+            editorAction.Text = busy == editorAction ? "Разбираю…" : Editor.TextLength > 0 ? "Разбор слова" : "Взять пример";
+            sentenceAction.Text = busy == sentenceAction ? "Разбираю…" : "Разбор фразы";
+        }
+
+        private void AnalyzeSentence()
+        {
+            int revision = editorRevision, start = Editor.SelectionStart, length = Editor.SelectionLength;
+            string sentence = SentenceAnalysis.SentenceAt(Editor.Text, start, length);
+            if (sentence == null)
+            {
+                using (var help = new SentenceAnalysis(null)) help.ShowDialog(this);
+                Editor.Focus();
+                return;
+            }
+            var options = settings.Copy();
+            SetAnalysisBusy(sentenceAction);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var report = SentenceSyntax.Explain(sentence, options);
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        SetAnalysisBusy(null);
+                        if (!ContainsFocus || editorRevision != revision || Editor.SelectionStart != start ||
+                            Editor.SelectionLength != length || settings.Syntax != options.Syntax ||
+                            settings.Spelling != options.Spelling || settings.Exceptions != options.Exceptions) return;
+                        using (var dialog = new SentenceAnalysis(report)) dialog.ShowDialog(this);
+                        Editor.Focus();
+                    }));
+                }
+                catch (InvalidOperationException) { } // Closed during analysis.
+            });
+        }
+
         private void AnalyzeWord()
         {
             string previous, earlier;
@@ -151,8 +201,7 @@ namespace Pravka
                 Editor.Focus();
                 return;
             }
-            editorAction.Enabled = false;
-            editorAction.Text = "Разбираю…";
+            SetAnalysisBusy(editorAction);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 var readings = Morphology.Available ? Morphology.Analyze(word) : null;
@@ -161,8 +210,7 @@ namespace Pravka
                 {
                     BeginInvoke(new Action(delegate
                     {
-                        editorAction.Enabled = true;
-                        editorAction.Text = Editor.TextLength > 0 ? "Разбор слова" : "Взять пример";
+                        SetAnalysisBusy(null);
                         string currentPrevious, currentEarlier;
                         if (!ContainsFocus || WordAnalysis.WordAt(Editor.Text, Editor.SelectionStart, Editor.SelectionLength,
                             out currentPrevious, out currentEarlier) != word ||

@@ -27,18 +27,23 @@ namespace Pravka
             using (var timer = new Timer { Interval = 180 })
             {
                 const string example = "Мы стали сильнее. Деталь из стали.";
+                const string phrase = "Новая программа работают.";
+                const string complex = "Книга которую ты дал лежит на столе.";
                 var editor = window.Editor;
                 var action = Descendants(window).OfType<Button>().Single(b => b.Text == "Взять пример");
+                var syntax = Descendants(window).OfType<Button>().Single(b => b.Text == "Разбор фразы");
                 var check = Descendants(window).OfType<Button>().Single(b => b.Text == "Исправить");
                 int step = 0, ticks = 0;
                 window.Shown += delegate { editor.Text = example; editor.Focus(); timer.Start(); };
                 timer.Tick += delegate
                 {
                     var dialog = Application.OpenForms.OfType<WordAnalysis>().FirstOrDefault();
+                    var sentence = Application.OpenForms.OfType<SentenceAnalysis>().FirstOrDefault();
                     if (++ticks > 65)
                     {
                         timer.Stop();
                         if (dialog != null) dialog.Close();
+                        if (sentence != null) sentence.Close();
                         Console.WriteLine("Timeout at step " + step);
                         window.Close();
                         return;
@@ -62,15 +67,55 @@ namespace Pravka
                     {
                         Equal(example, editor.Text, "analysis preserved editor contents");
                         Equal("стали", editor.SelectedText, "analysis preserved selection");
-                        editor.Text = "ученики учиться. партия закончилась патом";
+                        editor.Text = phrase;
+                        editor.SelectAll();
+                        Equal(true, syntax.Visible && syntax.Enabled, "sentence action available");
+                        step++;
+                        syntax.PerformClick();
+                    }
+                    else if (step == 5 && sentence != null && sentence.Visible)
+                    {
+                        var labels = Descendants(sentence).OfType<Label>().Select(l => l.Text).ToArray();
+                        Equal(true, labels.Contains("Новая программа работает."), "proposed correction");
+                        Equal(true, labels.Any(l => l.Contains("Подлежащее")), "subject in dialog");
+                        Equal(true, labels.Any(l => l.Contains("Сказуемое")), "predicate in dialog");
+                        step++;
+                        sentence.Close();
+                    }
+                    else if (step == 6 && sentence == null)
+                    {
+                        Equal(phrase, editor.Text, "sentence analysis is read-only");
+                        Equal(phrase, editor.SelectedText, "sentence analysis preserves selection");
+                        editor.Text = complex;
+                        editor.SelectAll();
+                        step++;
+                        syntax.PerformClick();
+                    }
+                    else if (step == 7 && sentence != null && sentence.Visible)
+                    {
+                        var labels = Descendants(sentence).OfType<Label>().Select(l => l.Text).ToArray();
+                        Equal(true, labels.Contains("Книга, которую ты дал, лежит на столе."), "both commas in dialog");
+                        Equal(true, labels.Any(l => l.Contains("которую ты дал") && l.Contains("Придаточная часть")),
+                            "relative clause in dialog");
+                        step++;
+                        sentence.Close();
+                    }
+                    else if (step == 8 && sentence == null)
+                    {
+                        Equal(complex, editor.Text, "punctuation preview is read-only");
+                        Equal(complex, editor.SelectedText, "punctuation preview preserves selection");
+                        editor.Text = phrase + " ученики учиться. партия закончилась патом. " + complex;
                         step++;
                         check.PerformClick();
                     }
-                    else if (step == 5 && check.Enabled)
+                    else if (step == 9 && check.Enabled)
                     {
-                        Equal("Ученики учатся. Партия закончилась патом.", editor.Text, "manual correction after analysis");
+                        Equal("Новая программа работает. Ученики учатся. Партия закончилась патом. " +
+                            "Книга, которую ты дал, лежит на столе.",
+                            editor.Text, "manual correction after analysis");
                         editor.Clear();
                         Equal("Взять пример", action.Text, "sample available again");
+                        Equal(false, syntax.Visible, "hide sentence action for empty text");
                         timer.Stop();
                         step++;
                         window.Close();
@@ -78,7 +123,7 @@ namespace Pravka
                 };
                 Application.Run(window);
                 Console.WriteLine("Analysis dialog checks: {0}, failures: {1}", total, failures);
-                return step == 6 && failures == 0 ? 0 : 1;
+                return step == 10 && failures == 0 ? 0 : 1;
             }
         }
 

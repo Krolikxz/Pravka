@@ -15,6 +15,7 @@ namespace Pravka
         private readonly string[] features;
         internal string PartOfSpeech { get { return features[0]; } }
         internal bool Has(string grammeme) { return Array.IndexOf(features, grammeme) >= 0; }
+        internal HashSet<string> CopyFeatures() { return new HashSet<string>(features, StringComparer.Ordinal); }
         internal bool Standard { get { return !Has("Erro") && !Has("Dist") && !Has("Hypo"); } }
         internal bool Proper
         {
@@ -122,22 +123,61 @@ namespace Pravka
             }
         }
 
+        private static readonly string[] Cases = { "nomn", "gent", "datv", "accs", "ablt", "loct", "voct", "gen2", "loc2" };
+        private static readonly string[] Numbers = { "sing", "plur" };
+        private static readonly string[] Genders = { "masc", "femn", "neut" };
+        private static readonly string[] Persons = { "1per", "2per", "3per" };
+        private static readonly string[] Animacy = { "anim", "inan" };
+
+        // Keep the entire tag, including tense, mood, aspect and degree.
+        // Only the requested agreement features may change within this lexeme.
+        internal static string Inflect(MorphReading source, params string[] required)
+        {
+            if (source == null || !source.Standard || source.Has("Arch") || required == null || !Available) return null;
+            bool modifier = source.Has("ADJF") || source.Has("PRTF");
+            bool variableGender = modifier || source.Has("ADJS") || source.Has("PRTS") || source.Has("VERB");
+            var target = source.CopyFeatures();
+            foreach (string code in required)
+            {
+                if (target.Contains(code)) continue;
+                if (Array.IndexOf(Cases, code) >= 0) target.ExceptWith(Cases);
+                else if (Array.IndexOf(Numbers, code) >= 0) target.ExceptWith(Numbers);
+                else if (variableGender && Array.IndexOf(Genders, code) >= 0) target.ExceptWith(Genders);
+                else if (source.Has("VERB") && Array.IndexOf(Persons, code) >= 0) target.ExceptWith(Persons);
+                else if (modifier && Array.IndexOf(Animacy, code) >= 0) target.ExceptWith(Animacy);
+                else return null;
+                target.Add(code);
+            }
+            // Adjectives and past verbs lose gender in the plural. Adjectives
+            // mark animacy only in masculine singular and plural accusatives.
+            if (variableGender && target.Contains("plur")) target.ExceptWith(Genders);
+            if (modifier && (!target.Contains("accs") || !(target.Contains("masc") || target.Contains("plur"))))
+                target.ExceptWith(Animacy);
+            if (!target.IsSupersetOf(required)) return null;
+            return UniqueForm(source, f => f.Length == target.Count && target.IsSupersetOf(f));
+        }
+
         // Generate only an unambiguous third-person form from this lexeme,
         // including stem changes (вернуться → вернётся / вернутся).
         internal static string ThirdPerson(MorphReading verb, bool plural)
         {
-            if (!verb.Has("INFN") || !verb.Standard || !Available) return null;
+            if (verb == null || !verb.Has("INFN") || !verb.Standard || !Available) return null;
+            return UniqueForm(verb, f => f[0] == "VERB" && Array.IndexOf(f, "3per") >= 0 &&
+                Array.IndexOf(f, "indc") >= 0 && Array.IndexOf(f, plural ? "plur" : "sing") >= 0 &&
+                Array.IndexOf(f, "Erro") < 0 && Array.IndexOf(f, "Dist") < 0 &&
+                Array.IndexOf(f, "Hypo") < 0 && Array.IndexOf(f, "Arch") < 0);
+        }
+
+        private static string UniqueForm(MorphReading source, Predicate<string[]> matches)
+        {
             var data = Shared.Value;
-            ushort[] p = data.paradigms[verb.Paradigm];
-            int n = p.Length / 3, start = Prefixes[p[n * 2 + verb.Row]].Length;
-            string stem = verb.Form.Substring(start, verb.Form.Length - start - data.suffixes[p[verb.Row]].Length);
+            ushort[] p = data.paradigms[source.Paradigm];
+            int n = p.Length / 3, start = Prefixes[p[n * 2 + source.Row]].Length;
+            string stem = source.Form.Substring(start, source.Form.Length - start - data.suffixes[p[source.Row]].Length);
             string unique = null;
             for (int i = 0; i < n; i++)
             {
-                string[] f = data.features[p[i + n]];
-                if (f[0] != "VERB" || Array.IndexOf(f, "3per") < 0 || Array.IndexOf(f, "indc") < 0 ||
-                    Array.IndexOf(f, plural ? "plur" : "sing") < 0 || Array.IndexOf(f, "Erro") >= 0 ||
-                    Array.IndexOf(f, "Dist") >= 0 || Array.IndexOf(f, "Hypo") >= 0) continue;
+                if (!matches(data.features[p[i + n]])) continue;
                 string form = Prefixes[p[i + n * 2]] + stem + data.suffixes[p[i]];
                 if (unique != null && unique != form) return null;
                 unique = form;

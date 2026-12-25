@@ -30,6 +30,10 @@ namespace Pravka
             @"(?:^|[.!?\r\n]\s*)(?:привет(?:ик)?|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер))$", Insensitive);
         private static readonly Regex BeforeChto = new Regex(
             @"\b(?:дума(?:ю|ешь|ет|ем|ете|ют|л[аи]?)|зна(?:ю|ешь|ет|ем|ете|ют|л[аи]?)|помню|считаю|считаешь|вижу|видел[аи]?|слышал[аи]?|слышно|казалось|кажется|понял[аи]?|понимаю|понимаешь|верю|уверен[аы]?|надеюсь|рад[аы]?|жаль|обидно|главное|спасибо|благодарю|извини(?:те)?|прости(?:те)?|сказал[аи]?|скажи(?:те)?|говорю|говорит|говорил[аи]?|написал[аи]?|думал[аи]?|хорошо|плохо|важно|правда|оказалось|получается|дело в том|за то|о том|для того)$", Insensitive);
+        // «Сказал что попало» and «скажи что угодно» have no subordinate
+        // clause. Wait one more word for verbs that can take such an object.
+        private static readonly Regex WaitAfterChto = new Regex(
+            @"\b(?:скажи(?:те)?|сказал[аи]?|говор(?:ю|ит|ил[аи]?)|написал[аи]?|знаю|вижу|видел[аи]?)$", Insensitive);
         private static readonly Regex BeforeQuestionWord = new Regex(
             @"\b(?:знаю|знаешь|знаете|думаешь|скажи(?:те)?|подскажи(?:те)?|расскажи(?:те)?|напиши(?:те)?|сообщи(?:те)?|спросил[аи]?|помню|понимаю|объясни(?:те)?|интересно|посмотри(?:те)?|увидел[аи]?|узнаю|хочу узнать)$", Insensitive);
         private static readonly Regex BeforePlease = new Regex(
@@ -134,17 +138,18 @@ namespace Pravka
             if (word == "когда" && Regex.IsMatch(left, @"\b(?:приду|напишу|позвоню|вернусь|скажу|сообщу|приеду|выйду|отвечу)$", Insensitive))
                 return true;
             if (word == "пожалуйста") return BeforePlease.IsMatch(left);
-            if (word == "что") return BeforeChto.IsMatch(left);
+            if (word == "что") return BeforeChto.IsMatch(left) && !WaitAfterChto.IsMatch(left);
             if (word == "как" || word == "когда" || word == "где" || word == "куда" ||
                 word == "почему" || word == "сколько" || word == "зачем" || word == "кто")
                 return BeforeQuestionWord.IsMatch(left);
             // Do not insert a comma before the next word disambiguates "за то, что".
             if (word == "зато") return !Regex.IsMatch(left, @"\b(?:спасибо|благодарю|благодарим)$", Insensitive);
-            if (word == "но" || word == "однако" || word == "хотя") return true;
+            if (word == "но" || word == "однако") return true;
             if (word == "а") return !Regex.IsMatch(left, @"\b(?:буква|букву|литера|группа|класс|пункт|вариант|план|точка|точки|точку|витамин|категория)$", Insensitive);
-            if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а)$", Insensitive);
-            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь)$", Insensitive);
-            return word == "который" || word == "которая" || word == "которое" || word == "которые";
+            if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а|но|то|того|тем|что|или)$", Insensitive);
+            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь|лишь|что|случае|разве|ну|или|когда|хотя)$", Insensitive);
+            // Wait for the rest of «хотя бы», «в который раз» and relative clauses.
+            return false;
         }
 
         private static bool Space(char c) { return c == ' ' || c == '\u00a0'; }
@@ -247,12 +252,20 @@ namespace Pravka
             return best;
         }
 
-        private static string AddComma(string prefix, string word)
+        private static string AddComma(string prefix, string word, Settings settings)
         {
             if (prefix.Length == 0) return prefix;
             char space = prefix[prefix.Length - 1];
             if (space != ' ' && space != '\u00a0') return prefix;
             string left = prefix.Substring(0, prefix.Length - 1);
+            if (word != "угодно" && word != "попало" && left.Length > 4 &&
+                left.EndsWith("что", StringComparison.OrdinalIgnoreCase) && Space(left[left.Length - 4]) &&
+                !settings.ProtectedWord("что"))
+            {
+                var governor = WaitAfterChto.Match(left.Substring(0, left.Length - 4));
+                if (governor.Success && !settings.ProtectedWord(governor.Value))
+                    return prefix.Insert(left.Length - 4, ",");
+            }
             // Handle both the freshly expanded "восколько" and the two words
             // as they arrive on separate keystrokes.
             if (word == "во сколько" && BeforeQuestionWord.IsMatch(left)) return left + "," + space;
@@ -261,11 +274,13 @@ namespace Pravka
                 string clause = left.Substring(0, left.Length - 3);
                 if (BeforeQuestionWord.IsMatch(clause)) return prefix.Insert(clause.Length, ",");
             }
-            if (word == "что" && left.EndsWith(" потому", StringComparison.OrdinalIgnoreCase))
+            if (word == "что" && Regex.IsMatch(left, @"[ \u00a0]потому$", Insensitive))
             {
                 int position = left.Length - " потому".Length;
+                if (Regex.IsMatch(left, @"\b(?:не|только|именно|лишь)[ \u00a0]потому$", Insensitive))
+                    return left + "," + space;
                 if (position > 0 && Char.IsLetter(left[position - 1]) &&
-                    !Regex.IsMatch(left, @"\b(?:не|только|именно|лишь) потому$", Insensitive))
+                    !Regex.IsMatch(left, @"\b(?:и|а|но|или)[ \u00a0]потому$", Insensitive))
                     return prefix.Insert(position, ",");
             }
             if (word == "потому что" && RussianEnd.IsMatch(left)) return left + "," + space;
@@ -273,12 +288,12 @@ namespace Pravka
             return prefix;
         }
 
-        private static string Finish(string text, bool doubleSpace)
+        private static string Finish(string text, bool doubleSpace, bool statement)
         {
             string body = text.TrimEnd(' ', '\u00a0');
             if (!RussianEnd.IsMatch(body)) return text;
             string sentence = LastSentence.Match(body).Value.TrimStart(' ', '«', '"', '\u00a0');
-            bool ask = Question.IsMatch(sentence) &&
+            bool ask = !statement && Question.IsMatch(sentence) &&
                 !Regex.IsMatch(sentence, @"^что бы (?:(?:я|ты|он|она|мы|вы|они) )?ни\b", Insensitive);
             return body + (ask ? "?" : ".") + (doubleSpace ? " " : text.Substring(body.Length));
         }
@@ -332,7 +347,8 @@ namespace Pravka
                 if (settings.Punctuation)
                 {
                     if (Regex.IsMatch(context, @"[а-яёА-ЯЁ][,!?:;]$")) context += " ";
-                    context = AddComma(context, word.ToLowerInvariant());
+                    if (!protect && (i == 0 || !settings.ProtectedWord(matches[i - 1].Value)))
+                        context = AddComma(context, word.ToLowerInvariant(), settings);
                     output.Length = offset;
                     output.Append(truncated ? context.Substring(1) : context);
                 }
@@ -341,13 +357,14 @@ namespace Pravka
             }
             output.Append(text, consumed, text.Length - consumed);
             string result = output.ToString();
-            if (settings.Punctuation && processedLast)
-            {
+            bool finish = settings.Punctuation && processedLast;
+            if (finish)
                 result = Regex.Replace(result, @"(?<=[а-яёА-ЯЁ]) ([.,!?;:])([ \u00a0]?)\z", "$1$2");
-                if (whole) return Finish(result, false);
-                if (settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z")) return Finish(result, true);
-            }
-            return result;
+            bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
+            bool statement = false;
+            if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))
+                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement);
+            return finish && (whole || doubleSpace) ? Finish(result, doubleSpace, statement) : result;
         }
     }
 }
