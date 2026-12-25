@@ -1,0 +1,16 @@
+/obj/
+/Pravka.exe
+/Pravka-*.zip
+/dist/
+/bin/
+
+# Local settings and IDE files
+settings.ini
+.vs/
+.idea/
+*.suo
+*.user
+*.pdb
+Thumbs.db
+Desktop.ini
+.DS_Store

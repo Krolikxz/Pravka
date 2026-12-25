@@ -1,0 +1,41 @@
+name: Ошибка в работе программы
+description: Правка не сработала, изменила лишнее или возникла проблема с окном.
+body:
+  - type: markdown
+    attributes:
+      value: Используйте вымышленные примеры. Не прикладывайте личную переписку и файл настроек.
+  - type: input
+    id: environment
+    attributes:
+      label: Версии «Правки» и Windows
+      placeholder: Правка 1.4, Windows 11
+    validations:
+      required: true
+  - type: input
+    id: editor
+    attributes:
+      label: В каком приложении это происходит?
+      description: Уточните, повторяется ли проблема в окне «Правки».
+      placeholder: В Блокноте и в самой «Правке»
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести ошибку?
+      description: Укажите раскладку, изменённые настройки и нажатые клавиши.
+      placeholder: Включаю английскую раскладку, набираю ckjdj и нажимаю пробел.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Что произошло?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Какого результата вы ожидали?
+    validations:
+      required: true

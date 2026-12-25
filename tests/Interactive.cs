@@ -1,0 +1,287 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+namespace Pravka
+{
+    // Explicit smoke test. Never runs as part of the ordinary background build.
+    // Targets this test's own editor only, while it has keyboard focus.
+    internal static class Interactive
+    {
+        private static InputLanguage English()
+        {
+            foreach (InputLanguage language in InputLanguage.InstalledInputLanguages)
+                if (language.Culture.TwoLetterISOLanguageName == "en") return language;
+            throw new InvalidOperationException("The switch test needs an installed English layout.");
+        }
+
+        // --external uses only the resident executable. --switch uses the local
+        // worker restricted to this preview and also exercises the opt-out.
+        public static int SwitchLanguage(bool external)
+        {
+            string[] input = { "hello", "Карабль", "ckjdj", "Rjhf,km", "ghbdtn", "ckjdj" };
+            string[] expected = { "hello ", "Корабль ", "Слово ", "Корабль ", "Привет ", "Слово." };
+            bool[] russian = { false, false, true, true, false, true };
+            int count = external ? 4 : input.Length;
+            var settings = new Settings();
+            var english = English();
+            var ru = InputLanguageSwitch.RussianLayout(InputLanguageSwitch.Installed());
+            if (ru == IntPtr.Zero) throw new InvalidOperationException("Russian layout unavailable");
+            int step = 0, failures = 0;
+            bool letter = false;
+            using (var logo = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+            using (var live = external ? null : new LiveCorrection(settings, true))
+            using (var window = new MainWindow(settings, logo, false, true, delegate { }, delegate { }))
+            using (var timer = new Timer { Interval = 500 })
+            {
+                var box = window.Editor;
+                var prior = InputLanguage.CurrentInputLanguage;
+                window.Shown += delegate
+                {
+                    window.Activate();
+                    box.Focus();
+                    prior = InputLanguage.CurrentInputLanguage;
+                    if (live != null) live.Preview = box.Handle;
+                    timer.Start();
+                };
+                window.FormClosing += delegate
+                {
+                    timer.Stop();
+                    if (InputLanguage.CurrentInputLanguage.Handle != prior.Handle)
+                        InputLanguage.CurrentInputLanguage = prior;
+                };
+                timer.Tick += delegate
+                {
+                    timer.Stop();
+                    var target = Target.Current();
+                    if (!box.Focused || target == null || target.Window != window.Handle ||
+                        target.Focus != box.Handle || !Native.KeysReleased())
+                    {
+                        Console.WriteLine("Stopped: test editor does not have exclusive focus.");
+                        failures++;
+                        window.Close();
+                        return;
+                    }
+                    if (letter)
+                    {
+                        Console.WriteLine("Next key F: [{0}]", box.Text);
+                        if (!String.Equals(box.Text, "Слово а", StringComparison.OrdinalIgnoreCase)) failures++;
+                        letter = false;
+                    }
+                    else if (step > 0)
+                    {
+                        int i = step - 1;
+                        var active = InputLanguageSwitch.Active(box.Handle);
+                        Console.WriteLine("{0} -> [{1}] HKL={2:X8}", input[i], box.Text, active.ToInt64());
+                        if (box.Text != expected[i] || active != (russian[i] ? ru : english.Handle)) failures++;
+                        if (i == 2 && ru.ToInt64() == 0x04190419)
+                        {
+                            // Deliver a physical key code to the test box, not a Unicode character.
+                            Native.PostMessage(box.Handle, 0x100, new IntPtr(0x46), new IntPtr(0x210001));
+                            Native.PostMessage(box.Handle, 0x101, new IntPtr(0x46), new IntPtr(unchecked((int)0xc0210001)));
+                            letter = true;
+                            timer.Start();
+                            return;
+                        }
+                    }
+                    if (step == count) { window.Close(); return; }
+                    InputLanguage.CurrentInputLanguage = english;
+                    if (InputLanguageSwitch.Active(box.Handle) != english.Handle)
+                    {
+                        Console.WriteLine("Could not select English in the test editor.");
+                        failures++;
+                        window.Close();
+                        return;
+                    }
+                    settings.SwitchToRussian = step != 4;
+                    if (live != null) live.Update(settings, false);
+                    box.Text = input[step];
+                    box.Select(box.TextLength, 0);
+                    step++;
+                    if (step == 6)
+                    {
+                        foreach (Control panel in window.Controls)
+                            foreach (Control child in panel.Controls)
+                                if (child is Button && child.Text == "Исправить") ((Button)child).PerformClick();
+                    }
+                    else SendKeys.SendWait(" ");
+                    timer.Start();
+                };
+                Application.Run(window);
+            }
+            return step == count && failures == 0 ? 0 : 1;
+        }
+
+        public static int TrayCycle()
+        {
+            int step = 0, code = 1;
+            using (var signal = new System.Threading.AutoResetEvent(false))
+            using (var tray = new Tray(signal, true))
+            using (var timer = new Timer { Interval = 450 })
+            {
+                timer.Tick += delegate
+                {
+                    if (step == 0 || step == 2)
+                    {
+                        if (Application.OpenForms.Count != 0) { tray.ExitThread(); return; }
+                        Console.WriteLine("Tray only");
+                        signal.Set();
+                    }
+                    else
+                    {
+                        if (Application.OpenForms.Count != 1 || !(Application.OpenForms[0] is MainWindow))
+                        { tray.ExitThread(); return; }
+                        Console.WriteLine("Main window shown");
+                        tray.Toggle();
+                        Application.OpenForms[0].Close();
+                    }
+                    step++;
+                    if (step == 4)
+                    {
+                        code = 0;
+                        timer.Stop();
+                        tray.ExitThread();
+                    }
+                };
+                timer.Start();
+                Application.Run(tray);
+            }
+            Console.WriteLine("Tray exit: " + code);
+            return code;
+        }
+
+        public static int Accessibility()
+        {
+            string[] input = { "превет", "Карабль", "Вижу Автмообиль", "Это ckjdj", "Rjhf,km" };
+            string[] expected = { "Привет ", "Корабль ", "Вижу Автомобиль ", "Это слово ", "Корабль " };
+            var box = new System.Windows.Controls.TextBox {
+                Text = "превет", Margin = new System.Windows.Thickness(16), FontSize = 20 };
+            var window = new System.Windows.Window {
+                Title = "Проверка Правки · WPF", Content = box, Width = 380, Height = 116,
+                WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen };
+            int step = 0, code = 1, failures = 0;
+            using (var live = new LiveCorrection(new Settings(), true))
+            {
+                var previous = InputLanguage.CurrentInputLanguage;
+                var english = English();
+                var ru = InputLanguageSwitch.RussianLayout(InputLanguageSwitch.Installed());
+                window.Closing += delegate { InputLanguage.CurrentInputLanguage = previous; };
+                var timer = new System.Windows.Threading.DispatcherTimer {
+                    Interval = TimeSpan.FromMilliseconds(680) };
+                window.ContentRendered += delegate
+                {
+                    live.Preview = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                    window.Activate();
+                    box.Focus();
+                    box.CaretIndex = box.Text.Length;
+                    timer.Start();
+                };
+                timer.Tick += delegate
+                {
+                    timer.Stop();
+                    if (step > 0)
+                    {
+                        IntPtr active = InputLanguageSwitch.Active(live.Preview);
+                        Console.WriteLine("WPF {0}: [{1}] HKL={2:X8}", step, box.Text, active.ToInt64());
+                        if (active != (step >= 4 ? ru : english.Handle)) failures++;
+                        if (box.Text != expected[step - 1]) failures++;
+                    }
+                    if (step == input.Length)
+                    {
+                        if (failures == 0) code = 0;
+                        window.Close();
+                        return;
+                    }
+                    var target = Target.Current();
+                    if (!box.IsKeyboardFocused || target == null || target.Window != live.Preview ||
+                        target.Focus != live.Preview || NativeField.Handles(live.Preview) || !Native.KeysReleased())
+                    {
+                        Console.WriteLine("Stopped: WPF test editor does not have exclusive focus.");
+                        window.Close();
+                        return;
+                    }
+                    InputLanguage.CurrentInputLanguage = english;
+                    box.Text = input[step];
+                    box.CaretIndex = box.Text.Length;
+                    step++;
+                    SendKeys.SendWait(" ");
+                    timer.Start();
+                };
+                window.ShowDialog();
+            }
+            return code;
+        }
+
+        public static int Run()
+        {
+            SendKeys.Flush();
+            var settings = new Settings { SwitchToRussian = false };
+            int step = 0, failures = 0;
+            string[] start = { "превет", "Привет как", "Привет, как дела ", "превет", "автмообиль",
+                "всмысле", "В смысле ", "Я незнаю", "Мы досихпор", "Сними",
+                "на самомделе", "насамом деле", "Я на самомделе", "Ни вкоем случае",
+                "ckjdj", "Это ckjdj", "Rjhf,km", "Карабль", "Вижу Карабль", "Автмообиль",
+                "Вижу Автмообиль", "Hello world", "name@ckjdj.ru", "Привет rfr" };
+            string[] expected = { "Привет ", "Привет, как ", "Привет, как дела? ", "превет ", "Автомобиль ",
+                "В смысле ", "В смысле? ", "Я не знаю ", "Мы до сих пор ", "Сними ",
+                "На самом деле ", "На самом деле ", "Я на самом деле ", "Ни в коем случае ",
+                "Слово ", "Это слово ", "Корабль ", "Корабль ", "Вижу Корабль ", "Автомобиль ",
+                "Вижу Автомобиль ", "Hello world ", "name@ckjdj.ru ", "Привет, как " };
+            using (var logo = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+            using (var live = new LiveCorrection(settings, true))
+            using (var window = new MainWindow(settings, logo, false, true, delegate { }, delegate { }))
+            using (var timer = new Timer { Interval = 400 })
+            {
+                var box = window.Editor;
+                window.Shown += delegate
+                {
+                    window.Activate();
+                    box.Focus();
+                    live.Preview = box.Handle;
+                    timer.Start();
+                };
+                timer.Tick += delegate
+                {
+                    timer.Stop();
+                    if (step > 0)
+                    {
+                        Console.WriteLine("Live {0}: [{1}]", step, box.Text);
+                        if (box.Text != expected[step - 1]) failures++;
+                        if (step == 3)
+                        {
+                            using (var image = new Bitmap(window.Width, window.Height))
+                            {
+                                window.DrawToBitmap(image, new Rectangle(0, 0, image.Width, image.Height));
+                                image.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Live.png"));
+                            }
+                        }
+                    }
+                    if (step == start.Length)
+                    {
+                        window.Close();
+                        return;
+                    }
+                    live.Update(settings, step == 3);
+                    window.SetPaused(step == 3);
+                    box.Text = start[step];
+                    box.Select(box.TextLength, 0);
+                    Target target = Target.Current();
+                    if (!box.Focused || target == null || target.Window != window.Handle ||
+                        target.Focus != box.Handle || !Native.KeysReleased())
+                    {
+                        Console.WriteLine("Stopped: test editor does not have exclusive focus.");
+                        failures++;
+                        window.Close();
+                        return;
+                    }
+                    step++;
+                    SendKeys.SendWait(" ");
+                    timer.Start();
+                };
+                Application.Run(window);
+            }
+            return failures == 0 && step == expected.Length ? 0 : 1;
+        }
+    }
+}

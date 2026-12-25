@@ -1,0 +1,239 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Правка")]
+[assembly: AssemblyDescription("Автозамена и пунктуация для русского языка")]
+[assembly: AssemblyProduct("Правка")]
+[assembly: AssemblyVersion("1.4.0.0")]
+
+namespace Pravka
+{
+    internal static class Program
+    {
+        internal static readonly string Version = typeof(Program).Assembly.GetName().Version.ToString(2);
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            bool first;
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Pravka.ShowWindow.1", out first))
+            {
+                if (!first)
+                {
+                    signal.Set();
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var app = new Tray(signal))
+                {
+                    if (Array.IndexOf(args, "--open") >= 0) app.Open();
+                    else if (Array.IndexOf(args, "--quiet") < 0) app.Welcome();
+                    Application.Run(app);
+                }
+            }
+        }
+    }
+
+    internal static class Preferences
+    {
+        private static readonly string Folder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pravka");
+        private static readonly string FileName = Path.Combine(Folder, "settings.ini");
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        public static Settings Load()
+        {
+            var settings = new Settings();
+            try
+            {
+                if (!File.Exists(FileName)) return settings;
+                foreach (string line in File.ReadAllLines(FileName, Encoding.UTF8))
+                {
+                    int i = line.IndexOf('=');
+                    if (i < 0) continue;
+                    string value = line.Substring(i + 1);
+                    switch (line.Substring(0, i))
+                    {
+                        case "spelling": settings.Spelling = value != "False"; break;
+                        case "windows": settings.Windows = value != "False"; break;
+                        case "layout": settings.Layout = value != "False"; break;
+                        case "switchToRussian": settings.SwitchToRussian = value != "False"; break;
+                        case "capitals": settings.Capitals = value != "False"; break;
+                        case "punctuation": settings.Punctuation = value != "False"; break;
+                        case "doubleSpace": settings.DoubleSpace = value != "False"; break;
+                        case "words": settings.Exceptions = value; break;
+                        case "apps": settings.ExcludedApps = value; break;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return settings;
+        }
+
+        public static void Save(Settings s)
+        {
+            Directory.CreateDirectory(Folder);
+            File.WriteAllLines(FileName, new[] {
+                "spelling=" + s.Spelling, "windows=" + s.Windows, "layout=" + s.Layout, "capitals=" + s.Capitals,
+                "switchToRussian=" + s.SwitchToRussian, "punctuation=" + s.Punctuation, "doubleSpace=" + s.DoubleSpace,
+                "words=" + s.Exceptions, "apps=" + s.ExcludedApps
+            }, Encoding.UTF8);
+        }
+
+        public static bool AutoStart
+        {
+            get
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return key != null && key.GetValue("Pravka") != null;
+            }
+            set
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value) key.SetValue("Pravka", "\"" + Application.ExecutablePath + "\" --quiet");
+                    else key.DeleteValue("Pravka", false);
+                }
+            }
+        }
+    }
+
+    internal sealed class Tray : ApplicationContext
+    {
+        private sealed class HotkeyWindow : Control
+        {
+            public Action Toggle;
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == 0x312 && (int)m.WParam == 1) Toggle();
+                else base.WndProc(ref m);
+            }
+        }
+
+        private readonly Settings settings = Preferences.Load();
+        private readonly HotkeyWindow messages = new HotkeyWindow();
+        private readonly ContextMenuStrip menu = new ContextMenuStrip();
+        private readonly NotifyIcon tray = new NotifyIcon();
+        private readonly Icon normal = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        private readonly Icon paused = new Icon(Assembly.GetExecutingAssembly().GetManifestResourceStream("Paused.ico"));
+        private readonly LiveCorrection live;
+        private readonly ToolStripMenuItem pause, autoStart;
+        private readonly RegisteredWaitHandle wait;
+        private readonly bool hasShortcut;
+        private MainWindow window;
+        private bool disposed;
+
+        public Tray(EventWaitHandle signal, bool previewOnly = false)
+        {
+            live = new LiveCorrection(settings, previewOnly);
+            messages.Toggle = Toggle;
+            hasShortcut = Native.RegisterHotKey(messages.Handle, 1, 0x4003, (int)Keys.F8);
+            var open = new ToolStripMenuItem("Открыть Правку", null, delegate { Open(); });
+            open.Font = new Font(menu.Font, FontStyle.Bold);
+            pause = new ToolStripMenuItem("", null, delegate { Toggle(); });
+            if (hasShortcut) pause.ShortcutKeyDisplayString = "Ctrl+Alt+F8";
+            autoStart = new ToolStripMenuItem("Запускать вместе с Windows", null, delegate
+            {
+                try { Preferences.AutoStart = !Preferences.AutoStart; }
+                catch (Exception) { MessageBox.Show("Не удалось изменить автозапуск.", "Правка"); }
+            });
+            menu.Items.Add(open);
+            menu.Items.Add(pause);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(autoStart);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Выйти", null, delegate { ExitThread(); });
+            menu.Opening += delegate
+            {
+                try { autoStart.Checked = Preferences.AutoStart; }
+                catch (Exception) { autoStart.Enabled = false; }
+            };
+            tray.ContextMenuStrip = menu;
+            tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Open(); };
+            tray.BalloonTipClicked += delegate { Open(); };
+            RefreshState();
+            tray.Visible = true;
+            wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate
+            {
+                try { messages.BeginInvoke(new Action(Open)); }
+                catch (InvalidOperationException) { }
+            }, null, Timeout.Infinite, false);
+        }
+
+        public void Welcome()
+        {
+            tray.ShowBalloonTip(4500, "Правка включена",
+                "Нажмите на значок с галочкой, чтобы проверить текст и настроить автозамену.", ToolTipIcon.Info);
+        }
+
+        public void Open()
+        {
+            if (window == null || window.IsDisposed)
+            {
+                bool dictionary = live.DictionaryAvailable;
+                if (!live.DictionaryChecked)
+                    using (var probe = new WindowsSpelling()) dictionary = probe.Available;
+                window = new MainWindow(settings, normal, hasShortcut, dictionary, Toggle, Save);
+                window.FormClosed += delegate { live.Preview = IntPtr.Zero; };
+                window.SetPaused(live.Paused);
+                window.Show();
+                live.Preview = window.Editor.Handle;
+            }
+            if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+            window.Activate();
+        }
+
+        private void Save()
+        {
+            live.Update(settings, live.Paused);
+            try { Preferences.Save(settings); }
+            catch (Exception)
+            {
+                MessageBox.Show("Правила изменены до выхода. Не удалось сохранить настройки в LocalAppData.", "Правка");
+            }
+        }
+
+        internal void Toggle()
+        {
+            live.Update(settings, !live.Paused);
+            RefreshState();
+        }
+
+        private void RefreshState()
+        {
+            tray.Icon = live.Paused ? paused : normal;
+            tray.Text = "Правка " + Program.Version + (live.Paused ? " · На паузе" : " · Автозамена включена");
+            pause.Text = live.Paused ? "Продолжить" : "Приостановить";
+            if (window != null && !window.IsDisposed) window.SetPaused(live.Paused);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // Both the WinForms message loop and the owning using block can
+            // dispose the context. Never recreate the hotkey window on exit.
+            if (disposing && !disposed)
+            {
+                disposed = true;
+                wait.Unregister(null);
+                if (hasShortcut && messages.IsHandleCreated) Native.UnregisterHotKey(messages.Handle, 1);
+                live.Dispose();
+                if (window != null) window.Dispose();
+                tray.Visible = false;
+                tray.Dispose();
+                menu.Dispose();
+                messages.Dispose();
+                normal.Dispose();
+                paused.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

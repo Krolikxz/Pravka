@@ -1,0 +1,33 @@
+name: Предложить слово или выражение
+description: Добавить вариант написания, уточнить пунктуацию или убрать ложную замену.
+body:
+  - type: markdown
+    attributes:
+      value: Для проверки достаточно коротких вымышленных фраз без личных данных.
+  - type: input
+    id: original
+    attributes:
+      label: Что вы набрали?
+      placeholder: на самомделе
+    validations:
+      required: true
+  - type: input
+    id: suggestion
+    attributes:
+      label: Как должно быть написано?
+      placeholder: на самом деле
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Примеры в предложениях
+      description: Покажите фразу, которую нужно исправить, и похожий случай, в котором замена помешает.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Когда нужна правка?
+      options:
+        - При наборе
+        - По кнопке «Исправить»
+        - В обоих случаях

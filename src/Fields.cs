@@ -1,0 +1,282 @@
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
+
+namespace Pravka
+{
+    // Keep only enough context for a word and the preceding clause. Capture twice
+    // so a slow Windows spell checker cannot apply an edit to a newer message.
+    internal sealed class Snapshot
+    {
+        internal const int Limit = 192;
+        public readonly string Text;
+        public readonly bool AtStart;
+        public readonly int Position;
+        public readonly string Identity;
+
+        public Snapshot(string text, bool start, int position, string identity)
+        {
+            Text = text;
+            AtStart = start;
+            Position = position;
+            Identity = identity;
+        }
+
+        public bool IsSame(Snapshot other)
+        {
+            return other != null && other.Position == Position && other.Identity == Identity &&
+                other.AtStart == AtStart && other.Text == Text;
+        }
+
+        public bool Confirms(Snapshot after, Edit edit)
+        {
+            if (after == null || after.Identity != Identity ||
+                !Text.EndsWith(edit.OldText, StringComparison.Ordinal)) return false;
+            if (Identity == "native" && after.Position != Position + edit.NewText.Length - edit.OldText.Length)
+                return false;
+            // Providers can wrap the text or return a nonbreaking space after a
+            // word. Require the complete changed suffix at the new caret.
+            return after.Text.Replace('\u00a0', ' ').EndsWith(
+                edit.NewText.Replace('\u00a0', ' '), StringComparison.Ordinal);
+        }
+    }
+
+    internal sealed class Edit
+    {
+        public readonly string OldText, NewText;
+        private Edit(string oldText, string newText) { OldText = oldText; NewText = newText; }
+
+        public static Edit Difference(string before, string after)
+        {
+            if (before == after) return null;
+            int i = 0;
+            while (i < before.Length && i < after.Length && before[i] == after[i]) i++;
+            string oldPart = before.Substring(i), newPart = after.Substring(i);
+            // Never select across grapheme clusters, emoji, markup or line ends.
+            if (!Simple(oldPart, true) || !Simple(newPart, false)) return null;
+            return new Edit(oldPart, newPart);
+        }
+
+        private static bool Simple(string part, bool source)
+        {
+            if (part.Length == 0 || part.Length > 56) return false;
+            foreach (char c in part)
+            {
+                if ((c >= 'А' && c <= 'я') || "ёЁ \u00a0,.?!:;-".IndexOf(c) >= 0) continue;
+                if (source && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    "`~[]{}'\"<>".IndexOf(c) >= 0)) continue;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    internal sealed class Target
+    {
+        public IntPtr Window, Focus;
+        public uint Pid;
+        public bool IsCurrent()
+        {
+            Target other = Current();
+            return other != null && other.Window == Window && other.Focus == Focus && other.Pid == Pid;
+        }
+
+        public static Target Current()
+        {
+            var window = Native.GetForegroundWindow();
+            uint pid;
+            if (window == IntPtr.Zero || Native.GetWindowThreadProcessId(window, out pid) == 0) return null;
+            var info = new Native.GuiInfo();
+            info.Size = Marshal.SizeOf(info);
+            if (!Native.GetGUIThreadInfo(0, ref info) || info.Active != window || info.Focus == IntPtr.Zero ||
+                info.MenuOwner != IntPtr.Zero || info.MoveSize != IntPtr.Zero) return null;
+            uint childPid;
+            if (Native.GetWindowThreadProcessId(info.Focus, out childPid) == 0 || childPid != pid) return null;
+            return new Target { Window = window, Focus = info.Focus, Pid = pid };
+        }
+
+        public bool Allowed(Settings settings, int ownPid, IntPtr preview)
+        {
+            if (Pid == ownPid) return Focus == preview;
+            using (var process = Process.GetProcessById((int)Pid))
+            {
+                string name = process.ProcessName;
+                if (settings.Excluded(name)) return false;
+                switch (name.ToLowerInvariant())
+                {
+                    case "credentialuibroker": case "logonui": case "keepass": case "keepassxc":
+                    case "1password": case "bitwarden": case "lastpass": case "dashlane":
+                    case "conhost": case "windowsterminal": case "powershell": case "pwsh":
+                    case "cmd": case "code": case "cursor": case "devenv": case "rider64":
+                    case "mstsc": case "putty": case "searchhost": case "startmenuexperiencehost":
+                        return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    internal interface IField
+    {
+        Snapshot Read();
+        bool Replace(Snapshot snapshot, Edit edit);
+    }
+
+    internal sealed class NativeField : IField
+    {
+        private const uint GetSel = 0xb0, SetSel = 0xb1, GetLine = 0xc4, LineFromChar = 0xc9,
+            LineIndex = 0xbb, ReplaceSel = 0xc2, PasswordChar = 0xd2, GetLimit = 0xd5, GetLength = 0xe;
+        private const int EsPassword = 0x20, EsReadOnly = 0x800, EsNumber = 0x2000;
+        private const int MaxLine = 2048;
+        private readonly IntPtr handle;
+
+        public NativeField(IntPtr hwnd) { handle = hwnd; }
+
+        public static bool Handles(IntPtr hwnd)
+        {
+            var buffer = new StringBuilder(160);
+            if (Native.GetClassName(hwnd, buffer, buffer.Capacity) == 0) return false;
+            string cls = buffer.ToString().ToUpperInvariant();
+            return cls == "EDIT" || cls.StartsWith("RICHEDIT") ||
+                cls.StartsWith("WINDOWSFORMS10.EDIT.") || cls.StartsWith("WINDOWSFORMS10.RICHEDIT");
+        }
+
+        private long Message(uint message, int wParam, IntPtr lParam)
+        {
+            IntPtr result;
+            if (Native.SendMessageTimeout(handle, message, new IntPtr(wParam), lParam, 0x23, 100, out result)
+                == IntPtr.Zero) throw new TimeoutException();
+            return result.ToInt64();
+        }
+
+        private bool Selection(out int start, out int end)
+        {
+            IntPtr memory = Marshal.AllocHGlobal(8);
+            try
+            {
+                Marshal.WriteInt64(memory, -1);
+                IntPtr ignored;
+                bool ok = Native.SendMessageTimeout(handle, GetSel, memory, IntPtr.Add(memory, 4),
+                    0x23, 100, out ignored) != IntPtr.Zero;
+                start = Marshal.ReadInt32(memory);
+                end = Marshal.ReadInt32(memory, 4);
+                return ok && start >= 0 && end >= start;
+            }
+            finally { Marshal.FreeHGlobal(memory); }
+        }
+
+        public Snapshot Read()
+        {
+            if (!Native.IsWindowUnicode(handle) || !Native.IsWindowEnabled(handle) ||
+                (Native.GetWindowLong(handle, -16) & (EsPassword | EsReadOnly | EsNumber)) != 0 ||
+                Message(PasswordChar, 0, IntPtr.Zero) != 0) return null;
+            int start, end;
+            if (!Selection(out start, out end) || start != end || start == 0) return null;
+            int line = (int)Message(LineFromChar, start, IntPtr.Zero);
+            int first = (int)Message(LineIndex, line, IntPtr.Zero);
+            int column = start - first;
+            if (line < 0 || first < 0 || column <= 0 || column > MaxLine) return null;
+            IntPtr data = Marshal.AllocHGlobal((MaxLine + 1) * 2);
+            try
+            {
+                Marshal.WriteInt16(data, MaxLine);
+                int count = (int)Message(GetLine, line, data);
+                if (count < column || count > MaxLine) return null;
+                int length = Math.Min(column, Snapshot.Limit);
+                string text = Marshal.PtrToStringUni(IntPtr.Add(data, 2 * (column - length)), length);
+                // A wrapped line in a multiline edit is not necessarily a sentence start.
+                bool beginning = first == 0 && length == column;
+                if (first > 0 && length == column && line > 0)
+                {
+                    int previous = (int)Message(LineIndex, line - 1, IntPtr.Zero);
+                    int previousLength = (int)Message(0xc1, previous, IntPtr.Zero); // EM_LINELENGTH
+                    beginning = previous >= 0 && previousLength >= 0 && previous + previousLength < first;
+                }
+                return new Snapshot(text, beginning, start, "native");
+            }
+            finally { Marshal.FreeHGlobal(data); }
+        }
+
+        public bool Replace(Snapshot snapshot, Edit edit)
+        {
+            int caret = snapshot.Position, from = caret - edit.OldText.Length;
+            if (from < 0) return false;
+            int growth = edit.NewText.Length - edit.OldText.Length;
+            if (growth > 0)
+            {
+                long limit = Message(GetLimit, 0, IntPtr.Zero);
+                if (limit > 0 && Message(GetLength, 0, IntPtr.Zero) + growth > limit) return false;
+            }
+            int start, end;
+            if (!Selection(out start, out end) || start != caret || end != caret) return false;
+            IntPtr replacement = Marshal.StringToHGlobalUni(edit.NewText);
+            try
+            {
+                Message(SetSel, from, new IntPtr(caret));
+                if (!Selection(out start, out end) || start != from || end != caret) return false;
+                Message(ReplaceSel, 1, replacement); // TRUE enables the field's native undo.
+                return true;
+            }
+            finally { Marshal.FreeHGlobal(replacement); }
+        }
+    }
+
+    // Use the accessibility provider for modern editors. No clipboard access,
+    // document-wide reads or blind removal of characters in unsupported controls.
+    internal sealed class AccessibleField : IField
+    {
+        private readonly Target target;
+        private TextPatternRange caret;
+        public AccessibleField(Target target) { this.target = target; }
+
+        public Snapshot Read()
+        {
+            var element = AutomationElement.FocusedElement;
+            if (element == null || element.Current.ProcessId != target.Pid ||
+                !element.Current.HasKeyboardFocus || !element.Current.IsEnabled ||
+                !Object.Equals(element.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true), false))
+                return null;
+            ControlType type = element.Current.ControlType;
+            if (type != ControlType.Edit && type != ControlType.Document) return null;
+            object value;
+            bool editable = false;
+            if (element.TryGetCurrentPattern(ValuePattern.Pattern, out value))
+            {
+                if (((ValuePattern)value).Current.IsReadOnly) return null;
+                editable = true;
+            }
+            if (!element.TryGetCurrentPattern(TextPattern.Pattern, out value)) return null;
+            var ranges = ((TextPattern)value).GetSelection();
+            if (ranges == null || ranges.Length != 1) return null;
+            caret = ranges[0];
+            if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0)
+                return null;
+            var readOnly = caret.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
+            if (Object.Equals(readOnly, true) || (!editable && !Object.Equals(readOnly, false))) return null;
+            var range = caret.Clone();
+            int moved = range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -Snapshot.Limit);
+            if (moved >= 0) return null;
+            string text = range.GetText(Snapshot.Limit + 1);
+            if (String.IsNullOrEmpty(text) || text.Length > Snapshot.Limit) return null;
+            int[] id = element.GetRuntimeId();
+            if (id == null || id.Length == 0) return null;
+            return new Snapshot(text, -moved < Snapshot.Limit, -moved, String.Join(".", id));
+        }
+
+        public bool Replace(Snapshot snapshot, Edit change)
+        {
+            uint time = Native.LastInput();
+            var suffix = caret.Clone();
+            if (suffix.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character,
+                    -change.OldText.Length) != -change.OldText.Length ||
+                suffix.GetText(change.OldText.Length + 1) != change.OldText) return false;
+            // Submit selection and Unicode text as one input batch. Never send
+            // Enter, delete, Ctrl+A, or a clipboard command to another application.
+            return target.IsCurrent() && Native.KeysReleased() && Native.LastInput() == time &&
+                Native.TypeReplacement(change);
+        }
+    }
+}

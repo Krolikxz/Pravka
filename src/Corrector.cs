@@ -1,0 +1,299 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Pravka
+{
+    internal sealed class Settings
+    {
+        public bool Spelling = true, Layout = true, Capitals = true, Punctuation = true, DoubleSpace = true, Windows = true;
+        public bool SwitchToRussian = true;
+        public string Exceptions = "";
+        public string ExcludedApps = "";
+
+        public Settings Copy() { return (Settings)MemberwiseClone(); }
+
+        public bool Excluded(string processName)
+        {
+            foreach (string token in ExcludedApps.Split(',', ';', '\r', '\n'))
+            {
+                string app = token.Trim();
+                if (String.Equals(app, processName, StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(app, processName + ".exe", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public bool ProtectedWord(string word)
+        {
+            foreach (string item in Exceptions.Split(',', ';', '\r', '\n', ' ', '\t'))
+                if (String.Equals(word, item, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+    }
+
+    internal sealed class Corrector
+    {
+        private readonly WindowsSpelling dictionary;
+        private static readonly Dictionary<string, string> Known = LoadWords();
+        private static readonly LayoutCorrection Layout = new LayoutCorrection(Known);
+        // A partially joined phrase of N words has at most N - 1 input tokens.
+        private static readonly int MaxFragments = Math.Max(1, Known.Values.Max(p => p.Count(c => c == ' ')));
+        private const RegexOptions Insensitive = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        // A word in an identifier, a URL, a handle or a compound isn't a replacement target.
+        private static readonly Regex Word = new Regex(
+            @"(?<![\p{L}\p{M}\d_@#$/\\\-])[а-яёА-ЯЁ]+(?![\p{L}\p{M}\d_@#/\\\-])");
+        private static readonly Regex ProtectedToken = new Regex(
+            @"(?:[a-z]+://|www\.|[\w.-]+@|[/\\#@]|[\p{L}\d_-]+\.[\p{L}\d_])", Insensitive);
+        private static readonly Regex Capital = new Regex(@"(?:^|[\r\n]|[.?!…][ \u00a0]+)[ \t\u00a0«„“""(]*$");
+        private static readonly Regex Question = new Regex(
+            @"^(?:(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|(?:под)?скажи(?:те)?(?:, пожалуйста)?)[,!: ]+)?" +
+            @"(?:(?:а |ну )?(?:как|когда|где|почему|зачем|кто|что|сколько|куда|откуда|какой|какая|какие|какое|чей|чья|знаешь|сможешь|можешь|можете|можно ли|есть ли|неужели)\s+\S.*" +
+            @"|(?:а |ну )?в смысле|во сколько(?:\s+\S.*)?|в ч[её]м (?:дело|смысл|проблема|разница)|" +
+            @"(?:ты|вы|он|она|они) (?:где|как|тут|здесь|дома|придёшь|придешь|будешь|будете|свободен|свободна|готов|готова|готовы|сможешь|можешь|можете))$", Insensitive);
+        private static readonly Regex Greeting = new Regex(
+            @"(?:^|[.!?\r\n]\s*)(?:привет(?:ик)?|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер))$", Insensitive);
+        private static readonly Regex BeforeChto = new Regex(
+            @"\b(?:дума(?:ю|ешь|ет|ем|ете|ют|л[аи]?)|зна(?:ю|ешь|ет|ем|ете|ют|л[аи]?)|помню|считаю|считаешь|вижу|видел[аи]?|слышал[аи]?|слышно|казалось|кажется|понял[аи]?|понимаю|понимаешь|верю|уверен[аы]?|надеюсь|рад[аы]?|жаль|обидно|главное|спасибо|благодарю|извини(?:те)?|прости(?:те)?|сказал[аи]?|скажи(?:те)?|говорю|говорит|говорил[аи]?|написал[аи]?|думал[аи]?|хорошо|плохо|важно|правда|оказалось|получается|дело в том|за то|о том|для того)$", Insensitive);
+        private static readonly Regex BeforeQuestionWord = new Regex(
+            @"\b(?:знаю|знаешь|знаете|думаешь|скажи(?:те)?|подскажи(?:те)?|расскажи(?:те)?|напиши(?:те)?|сообщи(?:те)?|спросил[аи]?|помню|понимаю|объясни(?:те)?|интересно|посмотри(?:те)?|увидел[аи]?|узнаю|хочу узнать)$", Insensitive);
+        private static readonly Regex BeforePlease = new Regex(
+            @"\b(?:скажи|напиши|подскажи|пришли|помоги|сделай|проверь|ответь|дайте|дай|скажите|подскажите|помогите|покажи|пришлите|объясни|позвони|передай|посмотри|извини|прости)$", Insensitive);
+        private static readonly Regex Intro = new Regex(
+            @"(?:^|[.!?\r\n]\s*)(?:конечно(?: же)?|к сожалению|к счастью|во-первых|во-вторых|кстати|например|по-моему|пожалуйста)$", Insensitive);
+        private static readonly Regex LastSentence = new Regex(@"[^.?!…\r\n]*$");
+        private static readonly Regex OnlyBoundary = new Regex(@"^ ?[.,!?:;…]?[ \u00a0]{0,2}\z");
+        private static readonly Regex RussianEnd = new Regex(@"[а-яёА-ЯЁ]$");
+
+        public Corrector(WindowsSpelling windows) { dictionary = windows; }
+
+        private static Dictionary<string, string> LoadWords()
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ru.txt"))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    string[] parts = line.Split('=');
+                    foreach (var typo in parts[1].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                        result.Add(typo, parts[0]);
+                }
+            }
+            return result;
+        }
+
+        private string Spell(string original, Settings settings)
+        {
+            if (!settings.Spelling || original.Length < 3 || original.Length > 40) return original;
+            string lower = original.ToLowerInvariant();
+            bool caps = original.ToUpperInvariant() == original;
+            if (original != lower && !caps && original != UpperFirst(lower)) return original;
+            string fixedWord;
+            if (!Known.TryGetValue(lower, out fixedWord))
+            {
+                if (dictionary == null || !settings.Windows || caps) return original;
+                // Ask about the original spelling, including its initial capital.
+                // Lowercasing a correctly typed name could turn it into an error.
+                fixedWord = dictionary.Suggest(original);
+            }
+            if (caps) return fixedWord.ToUpperInvariant();
+            return Char.IsUpper(original[0]) ? UpperFirst(fixedWord) : fixedWord;
+        }
+
+        private static string UpperFirst(string word)
+        {
+            return Char.ToUpperInvariant(word[0]) + word.Substring(1);
+        }
+
+        private static bool Comma(string left, string word)
+        {
+            if (left.Length == 0 || !RussianEnd.IsMatch(left)) return false;
+            if (Greeting.IsMatch(left) && word != "и" && word != "от" && word != "из" && word != "всем") return true;
+            if (Intro.IsMatch(left) && word != "же") return true;
+            if (left.EndsWith(", пожалуйста", StringComparison.OrdinalIgnoreCase)) return true;
+            if (Regex.IsMatch(left, @"(?:^|[.!?\r\n]\s*)(?:да|нет)$", Insensitive) &&
+                Regex.IsMatch(word, "^(?:я|мы|он|она|они|вы|ты|это|мне|спасибо)$")) return true;
+            if (word == "когда" && Regex.IsMatch(left, @"\b(?:приду|напишу|позвоню|вернусь|скажу|сообщу|приеду|выйду|отвечу)$", Insensitive))
+                return true;
+            if (word == "пожалуйста") return BeforePlease.IsMatch(left);
+            if (word == "что") return BeforeChto.IsMatch(left);
+            if (word == "как" || word == "когда" || word == "где" || word == "куда" ||
+                word == "почему" || word == "сколько" || word == "зачем" || word == "кто")
+                return BeforeQuestionWord.IsMatch(left);
+            if (word == "но" || word == "зато" || word == "однако" || word == "хотя") return true;
+            if (word == "а") return !Regex.IsMatch(left, @"\b(?:буква|букву|литера|группа|класс|пункт|вариант|план|точка|точки|точку|витамин|категория)$", Insensitive);
+            if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а)$", Insensitive);
+            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь)$", Insensitive);
+            return word == "который" || word == "которая" || word == "которое" || word == "которые";
+        }
+
+        private static bool ProtectedAt(string text, int start, int end)
+        {
+            int a = start, b = end;
+            while (a > 0 && !Char.IsWhiteSpace(text[a - 1]) && start - a < 128) a--;
+            while (b < text.Length && !Char.IsWhiteSpace(text[b]) && b - end < 128) b++;
+            return ProtectedToken.IsMatch(text.Substring(a, b - a));
+        }
+
+        private static bool Space(char c) { return c == ' ' || c == '\u00a0'; }
+
+        // Match only missing spaces. An existing boundary inside a correct word
+        // (e.g. "наса момделе") must never be moved. Preserve case and NBSPs.
+        private static string RestoreSpaces(string input, string phrase)
+        {
+            var result = new StringBuilder(phrase.Length);
+            int pos = 0;
+            foreach (char c in phrase)
+            {
+                if (c == ' ')
+                {
+                    result.Append(pos < input.Length && Space(input[pos]) ? input[pos++] : ' ');
+                    continue;
+                }
+                if (pos == input.Length || Space(input[pos])) return null;
+                char typed = input[pos++];
+                char lower = Char.ToLowerInvariant(typed);
+                if (lower != c && !(lower == 'е' && c == 'ё')) return null;
+                result.Append(Char.IsUpper(typed) ? Char.ToUpperInvariant(c) : c);
+            }
+            return pos == input.Length ? result.ToString() : null;
+        }
+
+        private static string FindPhrase(string text, MatchCollection matches, int first,
+            bool whole, Settings settings, out int last)
+        {
+            last = first;
+            string best = null;
+            string key = "";
+            int start = matches[first].Index, end = start;
+            for (int j = first; j < matches.Count && j - first < MaxFragments; j++)
+            {
+                Match part = matches[j];
+                if (j != first && (part.Index != end + 1 || !Space(text[end]))) break;
+                end = part.Index + part.Length;
+                string original = part.Value, lower = original.ToLowerInvariant();
+                if (original != lower && original != UpperFirst(lower) && original != original.ToUpperInvariant()) break;
+                if (settings.ProtectedWord(original) || ProtectedAt(text, part.Index, end)) break;
+                key += lower.Replace('ё', 'е');
+                if (j == first || (!whole && j != matches.Count - 1)) continue;
+
+                string phrase;
+                if (!Known.TryGetValue(key, out phrase) || phrase.Length <= end - start) continue;
+                string restored = RestoreSpaces(text.Substring(start, end - start), phrase);
+                if (restored == null) continue;
+                best = restored;
+                last = j;
+            }
+            return best;
+        }
+
+        private static string AddComma(string prefix, string word)
+        {
+            if (prefix.Length == 0) return prefix;
+            char space = prefix[prefix.Length - 1];
+            if (space != ' ' && space != '\u00a0') return prefix;
+            string left = prefix.Substring(0, prefix.Length - 1);
+            // Handle both the freshly expanded "восколько" and the two words
+            // as they arrive on separate keystrokes.
+            if (word == "во сколько" && BeforeQuestionWord.IsMatch(left)) return left + "," + space;
+            if (word == "сколько" && left.EndsWith(" во", StringComparison.OrdinalIgnoreCase))
+            {
+                string clause = left.Substring(0, left.Length - 3);
+                if (BeforeQuestionWord.IsMatch(clause)) return prefix.Insert(clause.Length, ",");
+            }
+            if (word == "что" && left.EndsWith(" потому", StringComparison.OrdinalIgnoreCase))
+            {
+                int position = left.Length - " потому".Length;
+                if (position > 0 && Char.IsLetter(left[position - 1]) &&
+                    !Regex.IsMatch(left, @"\b(?:не|только|именно|лишь) потому$", Insensitive))
+                    return prefix.Insert(position, ",");
+            }
+            if (word == "потому что" && RussianEnd.IsMatch(left)) return left + "," + space;
+            if (Comma(left, word)) return left + "," + space;
+            return prefix;
+        }
+
+        private static string Finish(string text, bool doubleSpace)
+        {
+            string body = text.TrimEnd(' ', '\u00a0');
+            if (!RussianEnd.IsMatch(body)) return text;
+            string sentence = LastSentence.Match(body).Value.TrimStart(' ', '«', '"', '\u00a0');
+            bool ask = Question.IsMatch(sentence);
+            return body + (ask ? "?" : ".") + (doubleSpace ? " " : text.Substring(body.Length));
+        }
+
+        // Live mode touches only the word or phrase completed at the caret.
+        // Whole mode is for the explicit editor button.
+        public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning)
+        {
+            bool converted;
+            return Apply(text, settings, whole, startsAtBeginning, out converted);
+        }
+
+        public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted)
+        {
+            converted = false;
+            if (String.IsNullOrEmpty(text)) return text;
+            if (settings.Layout)
+            {
+                string mapped = Layout.Apply(text, settings, dictionary, whole, startsAtBeginning);
+                converted = mapped != text;
+                text = mapped;
+            }
+            var output = new StringBuilder(text.Length + 8);
+            int consumed = 0;
+            bool processedLast = false;
+            var matches = Word.Matches(text);
+            for (int i = whole ? 0 : Math.Max(0, matches.Count - MaxFragments); i < matches.Count; i++)
+            {
+                Match m = matches[i];
+                string phrase = null;
+                if (settings.Spelling && i + 1 < matches.Count && (startsAtBeginning || m.Index > 0))
+                {
+                    int lastPart;
+                    phrase = FindPhrase(text, matches, i, whole, settings, out lastPart);
+                    i = lastPart;
+                }
+                int end = matches[i].Index + matches[i].Length;
+                bool last = text.Length - end <= 4 && OnlyBoundary.IsMatch(text.Substring(end));
+                if (!whole && !last) continue;
+                if (ProtectedAt(text, m.Index, end)) continue;
+                processedLast = last;
+                output.Append(text, consumed, m.Index - consumed);
+                consumed = end;
+                int offset = Math.Max(0, output.Length - 140);
+                string before = output.ToString(offset, output.Length - offset);
+                bool protect = settings.ProtectedWord(m.Value);
+                string word = phrase ?? (protect ? m.Value : Spell(m.Value, settings));
+                bool truncated = offset > 0 || !startsAtBeginning;
+                string context = truncated ? "~" + before : before;
+                if (settings.Punctuation)
+                {
+                    if (Regex.IsMatch(context, @"[а-яёА-ЯЁ][,!?:;]$")) context += " ";
+                    context = AddComma(context, word.ToLowerInvariant());
+                    output.Length = offset;
+                    output.Append(truncated ? context.Substring(1) : context);
+                }
+                if (!protect && settings.Capitals && Capital.IsMatch(context)) word = UpperFirst(word);
+                output.Append(word);
+            }
+            output.Append(text, consumed, text.Length - consumed);
+            string result = output.ToString();
+            if (settings.Punctuation && processedLast)
+            {
+                result = Regex.Replace(result, @"(?<=[а-яёА-ЯЁ]) ([.,!?;:])([ \u00a0]?)\z", "$1$2");
+                if (whole) return Finish(result, false);
+                if (settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z")) return Finish(result, true);
+            }
+            return result;
+        }
+    }
+}
