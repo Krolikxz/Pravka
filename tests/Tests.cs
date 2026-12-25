@@ -170,6 +170,7 @@ namespace Pravka
                 Equal(true, box.Text.EndsWith("превет "), "undo");
                 box.Select(0, 3);
                 Equal(null, field.Read(), "selection");
+                MorphFieldChecks(box, field);
                 box.Select(box.TextLength, 0);
                 box.ReadOnly = true;
                 Equal(null, field.Read(), "read only");
@@ -246,6 +247,7 @@ namespace Pravka
             if (args.Length != 0 && args[0] == "--host") return Host();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length != 0 && args[0] == "--live") return Interactive.Run();
+            if (args.Length != 0 && args[0] == "--analysis") return AnalysisDialog();
             if (args.Length != 0 && args[0] == "--undo") return Interactive.Run(true);
             if (args.Length != 0 && args[0] == "--switch") return Interactive.SwitchLanguage(false);
             if (args.Length != 0 && args[0] == "--external") return Interactive.SwitchLanguage(true);
@@ -264,8 +266,11 @@ namespace Pravka
             }
             Updates();
             ApplicationPreferences();
+            MorphologyChecks();
+            WordAnalysisChecks();
             Language();
             Context();
+            ReflexiveEndings();
             TechnicalText();
             UndoLearning();
             EditorTypes();
@@ -286,6 +291,11 @@ namespace Pravka
                 Console.WriteLine("Windows example: автмообиль -> " + spelling.Suggest("автмообиль"));
                 Equal("слово", spelling.Suggest("слово"), "valid word");
                 var combined = new Corrector(spelling);
+                foreach (string sentence in new[] { "При доборе сотрудников.", "Партия закончилась патом.",
+                    "Ветер отвеет мякину.", "Увидел Александра Друзя.", "Мы стали сильнее." })
+                    Equal(sentence, combined.Apply(sentence, defaults, true, true), "morphology + Windows " + sentence);
+                Equal("Мне нравится учиться. Нужно созвониться.", combined.Apply(
+                    "мне нравиться учиться. нужно созвонится", defaults, true, true), "reflexive with Windows");
                 Console.WriteLine("Windows initial capital: Карабль -> " + spelling.Suggest("Карабль"));
                 Console.WriteLine("Windows initial capital: Автмообиль -> " + spelling.Suggest("Автмообиль"));
                 Equal("Корабль ", combined.Apply("Карабль ", defaults, false, true), "capital with spell checker");
@@ -332,6 +342,8 @@ namespace Pravka
                 Render(update, "Updates");
                 Render(new AppSelection(new Settings()), "Applications");
                 Render(new Exclusions(new Settings()), "Exclusions");
+                var readings = Morphology.Analyze("стали");
+                Render(new WordAnalysis("стали", readings, MorphContext.Preferred(readings, "из", null)), "WordAnalysis");
             }
             Console.WriteLine("Checks: " + total + ", failures: " + failures);
             return failures == 0 ? 0 : 1;

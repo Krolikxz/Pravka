@@ -31,6 +31,26 @@
 
 Та же [проверка сборки](.github/workflows/build.yml) запускается в GitHub Actions для push и pull request. Интерактивные сценарии выполняются отдельно на рабочем столе Windows.
 
+## Морфологический словарь
+
+Обычная сборка использует готовый [индекс](src/Morphology/ru.bin.gz) и встраивает его с [описанием источника и лицензии](src/Morphology/NOTICE.txt) в EXE. Python и доступ к сети не требуются. Данные OpenCorpora и преобразованный индекс распространяются по [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+
+Для воспроизведения индекса скачайте файл `pymorphy3_dicts_ru-2.4.417150.4580142-py2.py3-none-any.whl` со [страницы пакета на PyPI](https://pypi.org/project/pymorphy3-dicts-ru/2.4.417150.4580142/#files). Сохраните его как `obj\opencorpora.whl`. [Конвертер](tools/BuildMorphology.cs) проверит SHA-256 исходного архива и число записей (5 140 211, включая разные разборы одной формы). Конвертер читает только данные из архива.
+
+```powershell
+$fx = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
+if (!(Test-Path "$fx\csc.exe")) { $fx = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319" }
+& "$fx\csc.exe" /nologo /codepage:65001 /optimize+ /out:obj\BuildMorphology.exe /r:System.Web.Extensions.dll /r:System.IO.Compression.dll tools\BuildMorphology.cs
+if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки конвертера' }
+.\obj\BuildMorphology.exe obj\opencorpora.whl obj\ru.bin.gz
+if ($LASTEXITCODE -ne 0) { throw 'Ошибка преобразования' }
+Get-FileHash obj\ru.bin.gz, src\Morphology\ru.bin.gz -Algorithm SHA256
+```
+
+Для этой ревизии SHA-256 архива равен `718bac64c73c10c16073a199402657283d9b64c04188b694f6d3e9b0d85440f4`. Сравните результаты перед заменой индекса. При обновлении данных проверьте формат и версию источника, измените контрольную сумму и ожидаемое число записей в конвертере, обновите описание лицензии и запустите тесты.
+
+[Morphology.cs](src/Morphology/Morphology.cs) возвращает раздельные варианты разбора и строит формы глагола. [MorphContext.cs](src/Correction/MorphContext.cs) проверяет согласование и управление. Для отказа от замены достаточно одного подходящего разбора. Для пометки «По контексту» в окне [разбора слова](src/UI/WordAnalysis.cs) нужен единственный подходящий вариант. Примеры есть в [MorphologyTests.cs](tests/MorphologyTests.cs) и [AnalysisTests.cs](tests/AnalysisTests.cs).
+
 ## Добавить замену
 
 Откройте [src/ru.txt](src/ru.txt) в UTF-8. Слева от знака равенства укажите правильное написание, справа — опечатки через один пробел. Каждая опечатка справа должна встречаться в словаре только один раз.
@@ -56,7 +76,7 @@ Live("Я тоже ", "Я тоже ");
 Full("на самомделе всё хорошо", "На самом деле всё хорошо.");
 ```
 
-Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\Applications.png`, `obj\Updates.png` и `obj\Exclusions.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
+Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\WordAnalysis.png`, `obj\Applications.png`, `obj\Updates.png` и `obj\Exclusions.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
 
 ### Интерактивные проверки
 
@@ -65,6 +85,7 @@ Full("на самомделе всё хорошо", "На самом деле в
 | Команда | Сценарий |
 |---|---|
 | `.\obj\Tests.exe --live` | Набор слов и фраз, пауза, защита кода и исключения |
+| `.\obj\Tests.exe --analysis` | Два разбора слова «стали» в разных контекстах, сохранение выделения и проверка кнопкой «Исправить» |
 | `.\obj\Tests.exe --undo` | Отмена во встроенном поле, повтор слова, сохранение другой замены и сброс |
 | `.\obj\Tests.exe --switch` | Переход EN → RU, следующая буква, отключение переключения |
 | `.\obj\Tests.exe --approved` | Замена и смена раскладки в разрешённом процессе WinForms |

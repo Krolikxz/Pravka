@@ -26,10 +26,6 @@ namespace Pravka
             @"\Aпо приезду (?:в|во|на|к|ко|из|домой|сюда|туда|позвони(?:те)?|напиши(?:те)?)\z");
         private static readonly Regex Possessive = new Regex(
             @"\Aихний (?:дом|адрес|номер|телефон|проект|сайт|офис|ответ|план|выбор|сын|отец)\z");
-        // Only verbs where the infinitive and the finite form differ by ь.
-        private static readonly Regex Infinitive = new Regex(
-            @"\A(?:хочу|хочешь|хочет|хотим|хотите|хотят|нужно|надо|пора|должен|должна|должны) " +
-            @"(?:учится|научится|готовится|подготовится|торопится|встретится|вернутся|остановится|договорится|определится|подключится)\z");
 
         internal static bool CanPrecedeClause(string word)
         {
@@ -45,9 +41,9 @@ namespace Pravka
                 case "сел": case "села": case "сели": case "присел": case "присела":
                 case "присели": case "сесть": case "присесть": case "сядь": case "сядьте":
                 case "присядь": case "присядьте": case "садись": case "садитесь":
-                case "хочешь": case "хочет": case "хотите": case "хотят": case "надо":
-                case "пора": case "должен": case "должна": case "должны": return true;
-                default: return CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal);
+                    return true;
+                default: return CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal) ||
+                    ReflexiveVerbs.CanStart(word);
             }
         }
 
@@ -57,9 +53,17 @@ namespace Pravka
             return start == 0 ? atStart : ".!?\r\n…".IndexOf(text[start - 1]) >= 0;
         }
 
-        internal static string Match(string text, int start, int end, bool atStart, bool punctuation)
+        private static bool SentenceEnd(string text, int end, bool whole, bool doubleSpace)
         {
-            string original = text.Substring(start, end - start);
+            int i = end;
+            while (i < text.Length && (text[i] == ' ' || text[i] == '\u00a0')) i++;
+            if (i < text.Length) return ".!?…\r\n".IndexOf(text[i]) >= 0;
+            return whole || (doubleSpace && i == end + 2);
+        }
+
+        internal static string Match(string original, string text, int start, int end, bool atStart, bool whole, Settings settings)
+        {
+            bool punctuation = settings.Punctuation;
             string phrase = original.Replace('\u00a0', ' ').ToLowerInvariant();
             if (phrase == "он стл" || Seat.IsMatch(phrase))
             {
@@ -75,9 +79,13 @@ namespace Pravka
                 return original.Remove(i, 1).Insert(i, Char.IsUpper(original[i]) ? "Е" : "е");
             }
             if (Possessive.IsMatch(phrase)) return original.Remove(2, 3);
-            if (Infinitive.IsMatch(phrase))
-                return original.Insert(original.Length - 2, Char.IsUpper(original[original.Length - 1]) ? "Ь" : "ь");
-            if (Duration.IsMatch(phrase))
+            if (phrase.Contains("тся") || phrase.Contains("ться"))
+            {
+                string verb = ReflexiveVerbs.Match(original, phrase, SentenceStart(text, start, atStart),
+                    SentenceEnd(text, end, whole, punctuation && settings.DoubleSpace));
+                if (verb != null) return verb;
+            }
+            if (Duration.IsMatch(phrase) || MorphContext.IsDuration(phrase))
             {
                 int i = "в течени".Length;
                 return original.Remove(i, 1).Insert(i, Char.IsUpper(original[i]) ? "Е" : "е");

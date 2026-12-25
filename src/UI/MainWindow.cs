@@ -9,7 +9,7 @@ namespace Pravka
     {
         internal readonly TextBox Editor;
         internal readonly SoftButton UpdateButton;
-        private readonly SoftButton state, check, copy, sample;
+        private readonly SoftButton state, check, copy, editorAction;
         private readonly Label tip, scope;
         private readonly Settings settings;
         private readonly Action save;
@@ -44,7 +44,7 @@ namespace Pravka
 
             var editCard = new Card(this, 20, 81, 452, 231);
             Theme.Label(editCard, "Проверка текста", 17, 10, 248, 32, 12, Theme.Ink, true);
-            sample = new SoftButton(editCard, "Взять пример", 309, 10, 128, 32, Color.White, Theme.Blue);
+            editorAction = new SoftButton(editCard, "Взять пример", 309, 10, 128, 32, Color.White, Theme.Blue);
             var input = new Card(editCard, 18, 52, 416, 106);
             Editor = new TextBox { Multiline = true, AcceptsReturn = true, WordWrap = true, MaxLength = 10000,
                 BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, Font = Theme.Font(11.5f, false),
@@ -66,12 +66,13 @@ namespace Pravka
             {
                 bool any = Editor.TextLength > 0;
                 placeholder.Visible = !any && !Editor.Focused;
-                sample.Visible = !any;
+                if (editorAction.Enabled) editorAction.Text = any ? "Разбор слова" : "Взять пример";
                 check.Enabled = copy.Enabled = clear.Enabled = any;
                 copy.Text = "Копировать";
             };
-            sample.Click += delegate
+            editorAction.Click += delegate
             {
+                if (Editor.TextLength > 0) { AnalyzeWord(); return; }
                 Editor.Text = "превет как дела? я думаю что севодня всё будет харашо";
                 Editor.SelectionStart = Editor.TextLength;
                 Editor.Focus();
@@ -137,6 +138,41 @@ namespace Pravka
             UpdateButton = new SoftButton(this, "Обновления", 317, 600, 155, 32, Theme.Pale, Theme.Blue);
             SetPaused(false);
             ResumeLayout(false);
+        }
+
+        private void AnalyzeWord()
+        {
+            string previous, earlier;
+            string word = WordAnalysis.WordAt(Editor.Text, Editor.SelectionStart, Editor.SelectionLength,
+                out previous, out earlier);
+            if (word == null)
+            {
+                using (var help = new WordAnalysis(null, null)) help.ShowDialog(this);
+                Editor.Focus();
+                return;
+            }
+            editorAction.Enabled = false;
+            editorAction.Text = "Разбираю…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var readings = Morphology.Available ? Morphology.Analyze(word) : null;
+                var preferred = MorphContext.Preferred(readings, previous, earlier);
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        editorAction.Enabled = true;
+                        editorAction.Text = Editor.TextLength > 0 ? "Разбор слова" : "Взять пример";
+                        string currentPrevious, currentEarlier;
+                        if (!ContainsFocus || WordAnalysis.WordAt(Editor.Text, Editor.SelectionStart, Editor.SelectionLength,
+                            out currentPrevious, out currentEarlier) != word ||
+                            previous != currentPrevious || earlier != currentEarlier) return;
+                        using (var dialog = new WordAnalysis(word, readings, preferred)) dialog.ShowDialog(this);
+                        Editor.Focus();
+                    }));
+                }
+                catch (InvalidOperationException) { } // Closed while looking up the word.
+            });
         }
 
         public void SetPaused(bool paused)

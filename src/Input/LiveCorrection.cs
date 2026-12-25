@@ -313,6 +313,8 @@ namespace Pravka
                 DictionaryAvailable = dictionary.Available;
                 DictionaryChecked = true;
                 var corrector = new Corrector(dictionary);
+                // Inflate the shared index off the UI thread, before the first live edit.
+                if (!Morphology.Available) Debug.WriteLine("Morphology dictionary unavailable");
                 var handles = new WaitHandle[] { stop, bind, changed };
                 int timeout = Timeout.Infinite;
                 while (true)

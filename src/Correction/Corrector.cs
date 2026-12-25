@@ -77,16 +77,38 @@ namespace Pravka
             return result;
         }
 
-        private string Spell(string original, Settings settings)
+        private static string Previous(string text, MatchCollection matches, int index, bool atStart,
+            TextProtection protection, Settings settings)
         {
+            if (index <= 0) return null;
+            Match previous = matches[index - 1];
+            int end = previous.Index + previous.Length;
+            if (matches[index].Index != end + 1 || !Space(text[end]) || (previous.Index == 0 && !atStart) ||
+                protection.At(previous.Index) || settings.ProtectedWord(previous.Value)) return null;
+            return previous.Value;
+        }
+
+        private string Spell(string text, MatchCollection matches, int index, bool atStart,
+            TextProtection protection, Settings settings)
+        {
+            string original = matches[index].Value;
             if (!settings.Spelling || original.Length < 3 || original.Length > 40) return original;
             string lower = original.ToLowerInvariant();
             bool caps = original.ToUpperInvariant() == original;
             if (original != lower && !caps && original != UpperFirst(lower)) return original;
             string fixedWord;
-            if (!Known.TryGetValue(lower, out fixedWord))
+            if (Known.TryGetValue(lower, out fixedWord))
+            {
+                string previous = Previous(text, matches, index, atStart, protection, settings);
+                if (previous != null && MorphContext.KeepWord(original, previous,
+                    Previous(text, matches, index - 1, atStart, protection, settings))) return original;
+            }
+            else
             {
                 if (dictionary == null || !settings.Windows || caps) return original;
+                if (Morphology.Analyze(lower).Any(r => r.Standard && !r.Has("Abbr"))) return original;
+                if (Char.IsUpper(original[0]) && MorphContext.LikelyName(
+                    Previous(text, matches, index, atStart, protection, settings))) return original;
                 // Ask about the original spelling, including its initial capital.
                 // Lowercasing a correctly typed name could turn it into an error.
                 fixedWord = dictionary.Suggest(original);
@@ -149,7 +171,7 @@ namespace Pravka
             return pos == input.Length ? result.ToString() : null;
         }
 
-        private static string FindPhrase(string text, MatchCollection matches, int first,
+        private string FindPhrase(string text, MatchCollection matches, int first,
             bool whole, bool atStart, Settings settings, TextProtection protection, out int last)
         {
             last = first;
@@ -158,8 +180,13 @@ namespace Pravka
             int start = matches[first].Index, end = start;
             string initial = matches[first].Value.ToLowerInvariant();
             bool contextual = ContextSpelling.CanStart(initial);
+            // Avoid parsing every word as a possible subject or modal verb.
+            if (!contextual)
+                for (int k = first + 1; k < matches.Count && k <= first + 2; k++)
+                    if (ReflexiveVerbs.IsTarget(matches[k].Value)) { contextual = true; break; }
             if (!contextual && !PhraseStarts.Contains(initial.Replace('ё', 'е'))) return null;
             bool clause = false;
+            string leading = null;
             for (int j = first; j < matches.Count && j - first < MaxFragments; j++)
             {
                 Match part = matches[j];
@@ -174,23 +201,38 @@ namespace Pravka
                 string original = part.Value, lower = j == first ? initial : original.ToLowerInvariant();
                 if (original != lower && original != UpperFirst(lower) && original != original.ToUpperInvariant()) break;
                 if (settings.ProtectedWord(original) || protection.At(part.Index)) break;
+                // In the editor, apply a known typo in the governor before
+                // checking agreement, as happens naturally while typing.
+                string replacement;
+                if (whole && contextual && j == first && Known.TryGetValue(initial, out replacement) &&
+                    ReflexiveVerbs.CanStart(replacement) && !settings.ProtectedWord(replacement))
+                    leading = Spell(text, matches, first, atStart, protection, settings);
                 key += lower.Replace('ё', 'е');
                 if (j == first || (!whole && j != matches.Count - 1)) continue;
 
                 if (contextual && j - first < ContextSpelling.MaxWords)
                 {
-                    string correction = ContextSpelling.Match(text, start, end, atStart, settings.Punctuation);
+                    string fragment = leading == null ? text.Substring(start, end - start) :
+                        leading + text.Substring(start + initial.Length, end - start - initial.Length);
+                    string correction = ContextSpelling.Match(fragment, text, start, end, atStart, whole, settings);
                     if (correction != null)
                     {
                         best = correction;
                         last = j;
-                        // In whole text an unchanged final word may also start
-                        // the next phrase: "хочу что бы он" + "он стл".
-                        if (whole && j + 1 < matches.Count && ContextSpelling.CanStart(lower) &&
-                            correction.EndsWith(text.Substring(part.Index - 1, part.Length + 1), StringComparison.Ordinal))
+                        // Leave an unchanged suffix for the next rule, e.g.
+                        // «так же хотелось бы» + «хотелось бы встретится».
+                        if (whole && j + 1 < matches.Count)
                         {
-                            best = correction.Substring(0, correction.Length - part.Length - 1);
-                            last--;
+                            for (int k = first + 1; k <= j; k++)
+                            {
+                                if (!ContextSpelling.CanStart(matches[k].Value.ToLowerInvariant())) continue;
+                                int separator = matches[k].Index - 1, length = end - separator;
+                                if (length >= correction.Length ||
+                                    !correction.EndsWith(text.Substring(separator, length), StringComparison.Ordinal)) continue;
+                                best = correction.Substring(0, correction.Length - length);
+                                last = k - 1;
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -284,7 +326,7 @@ namespace Pravka
                 int offset = Math.Max(0, output.Length - 140);
                 string before = output.ToString(offset, output.Length - offset);
                 bool protect = settings.ProtectedWord(m.Value);
-                string word = phrase ?? (protect ? m.Value : Spell(m.Value, settings));
+                string word = phrase ?? (protect ? m.Value : Spell(text, matches, i, startsAtBeginning, protection, settings));
                 bool truncated = offset > 0 || !startsAtBeginning;
                 string context = truncated ? "~" + before : before;
                 if (settings.Punctuation)

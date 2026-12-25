@@ -21,7 +21,7 @@ if not exist "%output%\" mkdir "%output%" || goto failed
 set "flags=/nologo /codepage:65001 /optimize+ /warn:4 /platform:anycpu"
 set "sources=/recurse:src\*.cs"
 set "references=/reference:UIAutomationClient.dll /reference:UIAutomationTypes.dll /reference:WindowsBase.dll /reference:System.IO.Compression.dll"
-set "resources=/resource:src\ru.txt,ru.txt /resource:obj\Paused.ico,Paused.ico /win32icon:obj\Pravka.ico /win32manifest:src\app.manifest"
+set "resources=/resource:src\ru.txt,ru.txt /resource:src\Morphology\ru.bin.gz,ru.bin.gz /resource:src\Morphology\NOTICE.txt,Morphology.NOTICE.txt /resource:obj\Paused.ico,Paused.ico /win32icon:obj\Pravka.ico /win32manifest:src\app.manifest"
 "%fx%\csc.exe" %flags% /target:exe /out:obj\MakeIcon.exe tools\MakeIcon.cs
 if errorlevel 1 goto failed
 obj\MakeIcon.exe
@@ -40,7 +40,7 @@ exit /b 0
 
 :clean
 rem Only generated files. Keep the installed copy, archives and local backups.
-for %%F in (MakeIcon.exe Pravka.ico Paused.ico Tests.exe Pravka.exe Main.png Applications.png Updates.png Exclusions.png Live.png) do (
+for %%F in (MakeIcon.exe BuildMorphology.exe Pravka.ico Paused.ico Tests.exe Pravka.exe Main.png Applications.png Updates.png Exclusions.png WordAnalysis.png Live.png) do (
     if exist "obj\%%F\" goto failed
     if exist "obj\%%F" (
         del /q "obj\%%F"

@@ -10,3 +10,4 @@
 *.svg text eol=lf
 *.png binary
 *.ico binary
+*.gz binary
