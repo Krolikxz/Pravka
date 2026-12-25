@@ -229,8 +229,10 @@ namespace Pravka
 
         public static int Accessibility()
         {
-            string[] input = { "превет", "Карабль", "Вижу Автмообиль", "Это ckjdj", "Rjhf,km" };
-            string[] expected = { "Привет ", "Корабль ", "Вижу Автомобиль ", "Это слово ", "Корабль " };
+            string[] input = { "превет", "Карабль", "Вижу Автмообиль", "Хочу дорабоать",
+                "Так же хотелось бы", "Это ckjdj", "Rjhf,km" };
+            string[] expected = { "Привет ", "Корабль ", "Вижу Автомобиль ", "Хочу доработать ",
+                "Также хотелось бы ", "Это слово ", "Корабль " };
             var box = new System.Windows.Controls.TextBox {
                 Text = "превет", Margin = new System.Windows.Thickness(16), FontSize = 20 };
             var other = new System.Windows.Controls.TextBox {
@@ -265,7 +267,7 @@ namespace Pravka
                 {
                     IntPtr active = InputLanguageSwitch.Active(handle);
                     Console.WriteLine("WPF {0}: [{1}] HKL={2:X8}", step, box.Text, active.ToInt64());
-                    if (active != (step >= 4 ? ru : english.Handle)) failures++;
+                    if (active != (step > input.Length - 2 ? ru : english.Handle)) failures++;
                     if (box.Text != expected[step - 1]) failures++;
                     if (step == 2)
                     {
@@ -302,21 +304,27 @@ namespace Pravka
             return code;
         }
 
-        public static int Run()
+        public static int Run(bool undoOnly = false)
         {
-            SendKeys.Flush();
             var settings = new Settings { SwitchToRussian = false };
-            int step = 0, failures = 0;
+            int step = 0, failures = 0, startupTicks = 0;
             string[] start = { "превет", "Привет как", "Привет, как дела ", "превет", "автмообиль",
                 "всмысле", "В смысле ", "Я незнаю", "Мы досихпор", "Сними",
                 "на самомделе", "насамом деле", "Я на самомделе", "Ни вкоем случае",
                 "ckjdj", "Это ckjdj", "Rjhf,km", "Карабль", "Вижу Карабль", "Автмообиль",
-                "Вижу Автмообиль", "Hello world", "name@ckjdj.ru", "Привет rfr" };
+                "Вижу Автмообиль", "Hello world", "name@ckjdj.ru", "Привет rfr", "дорабоать", "В течении дня",
+                "Он стл", "Сел на стл", "Код `пример ckjdj" };
             string[] expected = { "Привет ", "Привет, как ", "Привет, как дела? ", "превет ", "Автомобиль ",
                 "В смысле ", "В смысле? ", "Я не знаю ", "Мы до сих пор ", "Сними ",
                 "На самом деле ", "На самом деле ", "Я на самом деле ", "Ни в коем случае ",
                 "Слово ", "Это слово ", "Корабль ", "Корабль ", "Вижу Корабль ", "Автомобиль ",
-                "Вижу Автомобиль ", "Hello world ", "name@ckjdj.ru ", "Привет, как " };
+                "Вижу Автомобиль ", "Hello world ", "name@ckjdj.ru ", "Привет, как ", "Доработать ", "В течение дня ",
+                "Он стал ", "Сел на стул ", "Код `пример ckjdj " };
+            if (undoOnly)
+            {
+                start = new[] { "Он стл", null, "Он стл", "Сел на стл", "Он стл", "Он стл" };
+                expected = new[] { "Он стал ", "Он стл ", "Он стл ", "Сел на стул ", "Он стал ", "Он стал " };
+            }
             using (var logo = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
             using (var live = new LiveCorrection(settings, true))
             using (var window = new MainWindow(settings, logo, false, true, delegate { }, delegate { }))
@@ -337,7 +345,7 @@ namespace Pravka
                     {
                         Console.WriteLine("Live {0}: [{1}]", step, box.Text);
                         if (box.Text != expected[step - 1]) failures++;
-                        if (step == 3)
+                        if (!undoOnly && step == 3)
                         {
                             using (var image = new Bitmap(window.Width, window.Height))
                             {
@@ -351,21 +359,33 @@ namespace Pravka
                         window.Close();
                         return;
                     }
-                    live.Update(settings, step == 3);
-                    window.SetPaused(step == 3);
-                    box.Text = start[step];
-                    box.Select(box.TextLength, 0);
+                    bool undo = start[step] == null;
+                    if (!undo)
+                    {
+                        if (undoOnly) settings.LearnFromUndo = step != 4;
+                        live.Update(settings, !undoOnly && step == 3);
+                        window.SetPaused(live.Paused);
+                        box.Text = start[step];
+                        box.Select(box.TextLength, 0);
+                    }
                     Target target = Target.Current();
                     if (!box.Focused || target == null || target.Window != window.Handle ||
                         target.Focus != box.Handle || !Native.KeysReleased())
                     {
-                        Console.WriteLine("Stopped: test editor does not have exclusive focus.");
+                        if (step == 0 && ++startupTicks < 8) { timer.Start(); return; }
+                        Console.WriteLine("Stopped: editor focus={0}, active test window={1}, " +
+                            "target field={2}, modifiers and mouse released={3}", box.Focused,
+                            target != null && target.Window == window.Handle,
+                            target != null && target.Focus == box.Handle, Native.KeysReleased());
                         failures++;
                         window.Close();
                         return;
                     }
                     step++;
-                    SendKeys.SendWait(" ");
+                    // Send the Ctrl+Z character to this box only, independently
+                    // of the current keyboard layout.
+                    if (undo) Native.PostMessage(box.Handle, 0x102, new IntPtr(0x1a), IntPtr.Zero);
+                    else Native.PostMessage(box.Handle, 0x102, new IntPtr(' '), IntPtr.Zero);
                     timer.Start();
                 };
                 Application.Run(window);

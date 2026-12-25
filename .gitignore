@@ -6,6 +6,11 @@
 /dist/
 /bin/
 
+# Local project notes
+/AI-local/
+/AGENTS.md
+/PROJECT_MAP.md
+
 # Local settings and IDE files
 settings.ini
 .vs/

@@ -1,0 +1,105 @@
+using System;
+using System.Text.RegularExpressions;
+
+namespace Pravka
+{
+    // Match complete, adjacent words only. Corrector validates token boundaries,
+    // protected words and the right edge at the caret before calling this code.
+    internal static class ContextSpelling
+    {
+        internal const int MaxWords = 4;
+        private static readonly Regex Duration = new Regex(
+            @"\Aв течении (?:(?:секунды|секунд|минуты|минут|часа|часов|суток|дня|дней|недели|недель|месяца|месяцев|года|лет)|(?:рабочего|этого|всего|одного) (?:дня|месяца|года|часа)|(?:этой|всей|одной) недели)\z");
+        private static readonly Regex Addition = new Regex(
+            @"\Aтак же (?:(?:хотелось|хотел|хотела|хотели) бы|предлагаю|прошу|отмечу|добавлю|напомню|сообщаю)\z");
+        private static readonly Regex Concession = new Regex(
+            @"\Aчтобы (?:(?:я|ты|он|она|мы|вы|они) ни (?:делал[аи]?|сделал[аи]?|говорил[аи]?|сказал[аи]?|решил[аи]?|пробовал[аи]?)|ни (?:случилось|произошло))\z");
+        private static readonly Regex Wish = new Regex(
+            @"\A(?:хочу|хотим|нужно|важно),? что бы (?:я|ты|он|она|мы|вы|они)\z");
+        private static readonly Regex Meaning = new Regex(
+            @"\A(?:иметь|имей|имейте|имею|имеешь|имеет|имеем|имеете|имеют|имел|имела|имели|имеется) ввиду\z");
+        private static readonly Regex Thanks = new Regex(
+            @"\A(?:спасибо|благодарю|благодарим) зато что\z");
+        private static readonly Regex Seat = new Regex(
+            @"\A(?:(?:при)?сел[аи]?|(?:при)?сесть|(?:при)?сядь(?:те)?|садись|садитесь) (?:на|за) стл\z");
+        private static readonly Regex Arrival = new Regex(
+            @"\Aпо приезду (?:в|во|на|к|ко|из|домой|сюда|туда|позвони(?:те)?|напиши(?:те)?)\z");
+        private static readonly Regex Possessive = new Regex(
+            @"\Aихний (?:дом|адрес|номер|телефон|проект|сайт|офис|ответ|план|выбор|сын|отец)\z");
+        // Only verbs where the infinitive and the finite form differ by ь.
+        private static readonly Regex Infinitive = new Regex(
+            @"\A(?:хочу|хочешь|хочет|хотим|хотите|хотят|нужно|надо|пора|должен|должна|должны) " +
+            @"(?:учится|научится|готовится|подготовится|торопится|встретится|вернутся|остановится|договорится|определится|подключится)\z");
+
+        internal static bool CanPrecedeClause(string word)
+        {
+            return word == "хочу" || word == "хотим" || word == "нужно" || word == "важно";
+        }
+
+        internal static bool CanStart(string word)
+        {
+            switch (word)
+            {
+                case "в": case "так": case "чтобы": case "спасибо": case "благодарю":
+                case "благодарим": case "за": case "по": case "ихний": case "он":
+                case "сел": case "села": case "сели": case "присел": case "присела":
+                case "присели": case "сесть": case "присесть": case "сядь": case "сядьте":
+                case "присядь": case "присядьте": case "садись": case "садитесь":
+                case "хочешь": case "хочет": case "хотите": case "хотят": case "надо":
+                case "пора": case "должен": case "должна": case "должны": return true;
+                default: return CanPrecedeClause(word) || word.StartsWith("име", StringComparison.Ordinal);
+            }
+        }
+
+        private static bool SentenceStart(string text, int start, bool atStart)
+        {
+            while (start > 0 && " \u00a0\t«\"".IndexOf(text[start - 1]) >= 0) start--;
+            return start == 0 ? atStart : ".!?\r\n…".IndexOf(text[start - 1]) >= 0;
+        }
+
+        internal static string Match(string text, int start, int end, bool atStart, bool punctuation)
+        {
+            string original = text.Substring(start, end - start);
+            string phrase = original.Replace('\u00a0', ' ').ToLowerInvariant();
+            if (phrase == "он стл" || Seat.IsMatch(phrase))
+            {
+                // In ordinary prose СТЛ can be an acronym. Only expand it in all-caps text.
+                bool caps = original.EndsWith("СТЛ", StringComparison.Ordinal);
+                if (caps && original != original.ToUpperInvariant()) return null;
+                string vowel = phrase == "он стл" ? "а" : phrase.EndsWith(" за стл", StringComparison.Ordinal) ? "о" : "у";
+                return original.Insert(original.Length - 1, caps ? vowel.ToUpperInvariant() : vowel);
+            }
+            if (Arrival.IsMatch(phrase) && SentenceStart(text, start, atStart))
+            {
+                int i = "по приезд".Length;
+                return original.Remove(i, 1).Insert(i, Char.IsUpper(original[i]) ? "Е" : "е");
+            }
+            if (Possessive.IsMatch(phrase)) return original.Remove(2, 3);
+            if (Infinitive.IsMatch(phrase))
+                return original.Insert(original.Length - 2, Char.IsUpper(original[original.Length - 1]) ? "Ь" : "ь");
+            if (Duration.IsMatch(phrase))
+            {
+                int i = "в течени".Length;
+                return original.Remove(i, 1).Insert(i, Char.IsUpper(original[i]) ? "Е" : "е");
+            }
+            if (Addition.IsMatch(phrase) && SentenceStart(text, start, atStart))
+                return original.Remove("так".Length, 1);
+            if (phrase == "за ранее спасибо") return original.Remove(2, 1);
+            if (Meaning.IsMatch(phrase)) return original.Insert(original.Length - "виду".Length, " ");
+            if (Concession.IsMatch(phrase) && SentenceStart(text, start, atStart))
+                return original.Insert(3, " ");
+            if (Thanks.IsMatch(phrase))
+            {
+                int i = phrase.IndexOf("зато", StringComparison.Ordinal);
+                return (punctuation ? original.Insert(i + 4, ",") : original).Insert(i + 2, " ");
+            }
+            if (Wish.IsMatch(phrase))
+            {
+                int i = phrase.IndexOf(" что бы ", StringComparison.Ordinal);
+                string result = original.Remove(i + 4, 1);
+                return punctuation && original[i - 1] != ',' ? result.Insert(i, ",") : result;
+            }
+            return null;
+        }
+    }
+}

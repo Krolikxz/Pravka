@@ -14,6 +14,7 @@ namespace Pravka
         private readonly AutoResetEvent bind = new AutoResetEvent(false);
         private readonly AutoResetEvent changed = new AutoResetEvent(false);
         private volatile int generation;
+        private int clearUndo;
         private volatile bool paused, disposed;
         private volatile Settings settings;
         private TextBoxBase editor;
@@ -66,6 +67,7 @@ namespace Pravka
         public void Update(Settings options, bool pause)
         {
             paused = pause;
+            if (!options.LearnFromUndo) Interlocked.Exchange(ref clearUndo, 1);
             settings = options.Copy();
             if (events != null) events.Update(pause ? null : settings);
             Invalidate();
@@ -97,11 +99,13 @@ namespace Pravka
             return IsDelimiter(last);
         }
 
-        // The built-in editor receives its own normal WinForms input events.
-        // Ignore letters and paste/undo operations. Process only after WM_CHAR.
+        // Only our own preview reports Ctrl+Z. Other programs can indicate an
+        // undo solely by restoring the exact original snapshot in a change event.
         private void LocalInput(object sender, KeyPressEventArgs e)
         {
-            if (disposed || paused || !IsDelimiter(e.KeyChar) || editor == null || !editor.Focused) return;
+            if (disposed || paused || editor == null || !editor.Focused) return;
+            bool undo = e.KeyChar == '\u001a' && settings.LearnFromUndo;
+            if (!undo && !IsDelimiter(e.KeyChar)) return;
             var target = Target.Current();
             if (target == null || target.Focus != preview || target.Pid != pid) return;
             var request = CreateRequest(target, null, e.KeyChar);
@@ -148,32 +152,38 @@ namespace Pravka
             catch (ObjectDisposedException) { }
         }
 
-        private void Rebind()
+        private bool Rebind(bool allowDeferral)
         {
             var old = active;
             active = null;
             if (old != null) old.Dispose();
-            if (events == null || paused || disposed || settings.AllowedApps.Length == 0) return;
+            if (events == null || paused || disposed || settings.AllowedApps.Length == 0) return false;
 
             var target = Target.Current();
-            if (target == null || target.Pid == pid || !target.Allowed(settings, pid, preview)) return;
+            if (target == null || target.Pid == pid || !target.Allowed(settings, pid, preview)) return false;
             bool native = NativeField.Handles(target.Focus);
-            if (native && !new NativeField(target.Focus).Editable()) return;
+            if (native && !new NativeField(target.Focus).Editable()) return false;
             // WPF initializes its text provider when the focused control is
             // queried. Registering against its parent alone can miss all edits.
             AutomationElement field;
             var pattern = AccessibleField.FocusedText(target, out field);
-            if (native && pattern == null) return;
+            if (native && pattern == null) return false;
+            // Removing a subscription from Chromium's temporary startup pane
+            // can block UI Automation for seconds. Wait for focus or one retry
+            // before subscribing. Never defer a second time on the same event.
+            if (allowDeferral && !native && pattern == null &&
+                (field == null || !field.Current.HasKeyboardFocus)) return true;
             if (!native)
             {
                 // Multiple controls can share the focused HWND. TextChanged
                 // carries no text. Validate its sender on the worker before
                 // requesting even one character from the focused control.
                 field = AutomationElement.FromHandle(target.Focus);
-                if (field == null || field.Current.ProcessId != target.Pid) return;
+                if (field == null || field.Current.ProcessId != target.Pid) return false;
             }
-            if (disposed || paused || !target.IsCurrent() || !target.Allowed(settings, pid, preview)) return;
+            if (disposed || paused || !target.IsCurrent() || !target.Allowed(settings, pid, preview)) return false;
             active = new Subscription(this, target, field, native);
+            return false;
         }
 
         // One subscription for one approved focus window. No desktop-wide
@@ -185,8 +195,6 @@ namespace Pravka
             internal readonly AutomationElement Element;
             private readonly AutomationEventHandler handler;
             internal readonly IntPtr NativeHandle;
-            internal int UndoPosition = -1;
-            internal string UndoField;
 
             public Subscription(LiveCorrection owner, Target target, AutomationElement field, bool native)
             {
@@ -194,8 +202,25 @@ namespace Pravka
                 this.target = target;
                 Element = field;
                 if (native) { NativeHandle = target.Focus; return; }
-                handler = (sender, args) => Notify(sender as AutomationElement);
-                Automation.AddAutomationEventHandler(TextPattern.TextChangedEvent, field, TreeScope.Subtree, handler);
+                // Chromium can send Edit, Text and Pane events for one keystroke.
+                // Filter on metadata captured with the event so a later child
+                // notification cannot displace the focused editor's request.
+                var cache = new CacheRequest();
+                cache.Add(AutomationElement.ControlTypeProperty);
+                cache.Add(AutomationElement.HasKeyboardFocusProperty);
+                handler = (sender, args) =>
+                {
+                    var element = sender as AutomationElement;
+                    if (element == null || owner.active != this) return;
+                    try
+                    {
+                        if (AccessibleField.IsEditorCandidate(element.Cached.ControlType) &&
+                            element.Cached.HasKeyboardFocus) Notify(element);
+                    }
+                    catch (InvalidOperationException) { } // Provider was disconnected.
+                };
+                using (cache.Activate())
+                    Automation.AddAutomationEventHandler(TextPattern.TextChangedEvent, field, TreeScope.Subtree, handler);
             }
 
             public void Notify(AutomationElement sender)
@@ -206,45 +231,50 @@ namespace Pravka
                 owner.Enqueue(req);
             }
 
-            public bool AtBoundary(AutomationElement sender)
-            {
-                if (NativeHandle != IntPtr.Zero && !new NativeField(NativeHandle).Editable()) return false;
-                AutomationElement current;
-                var pattern = AccessibleField.FocusedText(target, out current);
-                if (pattern == null || !Automation.Compare(sender, current)) return false;
-                var ranges = pattern.GetSelection();
-                if (ranges == null || ranges.Length != 1) return false;
-                return AccessibleField.EndsAtBoundary(ranges[0]);
-            }
-
             public void Dispose()
             {
                 if (handler != null) Automation.RemoveAutomationEventHandler(TextPattern.TextChangedEvent, Element, handler);
             }
         }
 
-        private void ProcessRequest(Request req, Corrector corrector)
+        private void ProcessRequest(Request req, Corrector corrector, UndoMemory undo)
         {
             if (!Current(req) || !req.Target.Allowed(req.Settings, pid, preview)) return;
-            if (req.Source != null && !req.Source.AtBoundary(req.Sender))
-            {
-                req.Source.UndoPosition = -1;
-                return;
-            }
             IField field;
-            if (NativeField.Handles(req.Target.Focus)) field = new NativeField(req.Target.Focus);
-            else if (req.Source != null) field = new AccessibleField(req.Target, req.Sender);
-            else return;
-            var original = field.Read();
+            Snapshot original;
+            if (req.Source == null || req.Source.NativeHandle != IntPtr.Zero)
+            {
+                if (!NativeField.Handles(req.Target.Focus)) return;
+                var native = new NativeField(req.Target.Focus);
+                if (req.Source == null && req.Delimiter == '\u001a')
+                {
+                    var restored = native.ReadPreviewUndo();
+                    if (Current(req)) undo.Observe(restored, Environment.TickCount);
+                    return;
+                }
+                field = native;
+                original = req.Source == null || (native.Editable() &&
+                    new AccessibleField(req.Target, req.Sender).AtBoundary()) ? native.Read() : null;
+            }
+            else
+            {
+                var accessible = new AccessibleField(req.Target, req.Sender);
+                field = accessible;
+                original = accessible.ReadAtBoundary();
+            }
+            if (!Current(req)) return;
+            if (req.Source == null) undo.ForgetLast();
+            else if (undo.Observe(original, Environment.TickCount)) return;
             if (original == null || original.Text.Length == 0) return;
             char last = original.Text[original.Text.Length - 1];
             if (!EndsWord(original.Text) || (req.Source == null && last != req.Delimiter)) return;
-            if (req.Source != null && req.Source.UndoPosition == original.Position &&
-                req.Source.UndoField == original.Identity) return;
             bool converted;
-            string fixedText = corrector.Apply(original.Text, req.Settings, false, original.AtStart, out converted);
+            string proposed = corrector.Apply(original.Text, req.Settings, false, original.AtStart, out converted);
+            string fixedText = req.Settings.LearnFromUndo ? undo.PreserveWord(original.Text, proposed) : proposed;
+            if (fixedText != proposed) converted = false;
             var edit = Edit.Difference(original.Text, fixedText);
             if (edit == null || !Current(req)) return;
+            string pair = req.Settings.LearnFromUndo ? undo.Pair(original.Text, fixedText) : null;
             // Give Shift a chance to be released after a punctuation mark.
             if (".,:;!?".IndexOf(last) >= 0 && stop.WaitOne(80)) return;
             for (int attempt = 0; attempt < 2; attempt++)
@@ -253,18 +283,16 @@ namespace Pravka
                 if (!Current(req) || !original.IsSame(field.Read()) || !Current(req) || !Native.KeysReleased()) return;
                 if (Native.LastInput() != time) continue;
                 if (!field.Replace(original, edit)) return;
-                if (req.Source != null)
-                {
-                    req.Source.UndoPosition = original.Position;
-                    req.Source.UndoField = original.Identity;
-                }
-                if (!InputLanguageSwitch.ShouldSwitch(req.Settings, converted, req.InitialLayout)) return;
+                bool switchLanguage = InputLanguageSwitch.ShouldSwitch(req.Settings, converted, req.InitialLayout);
+                if (!switchLanguage && req.Source == null && pair == null) return;
                 // A provider can take a moment to reflect the replacement.
                 for (int read = 0; read < 4 && Current(req); read++)
                 {
-                    if (original.Confirms(field.Read(), edit))
+                    var accepted = field.Read();
+                    if (original.Confirms(accepted, edit) && Current(req))
                     {
-                        if (Current(req)) InputLanguageSwitch.Request(req.Target, req.InitialLayout);
+                        undo.Confirmed(original, accepted, pair, Environment.TickCount);
+                        if (switchLanguage) InputLanguageSwitch.Request(req.Target, req.InitialLayout);
                         return;
                     }
                     if (field is NativeField) return;
@@ -279,26 +307,36 @@ namespace Pravka
             using (stop)
             using (bind)
             using (changed)
+            using (var undo = new UndoMemory())
             using (var dictionary = new WindowsSpelling())
             {
                 DictionaryAvailable = dictionary.Available;
                 DictionaryChecked = true;
                 var corrector = new Corrector(dictionary);
                 var handles = new WaitHandle[] { stop, bind, changed };
+                int timeout = Timeout.Infinite;
                 while (true)
                 {
-                    int action = WaitHandle.WaitAny(handles);
+                    int action = WaitHandle.WaitAny(handles, timeout);
                     if (action == 0) break;
                     try
                     {
-                        if (action == 1) Rebind();
+                        if (action == 1 || action == WaitHandle.WaitTimeout)
+                        {
+                            // Retry initialization once per focus change. This
+                            // does not request text or poll the keyboard.
+                            timeout = Timeout.Infinite;
+                            if (Interlocked.Exchange(ref clearUndo, 0) != 0) undo.Clear();
+                            else undo.ForgetLast();
+                            if (Rebind(action == 1)) timeout = 400;
+                        }
                         else
                         {
                             // Coalesce duplicate notifications and let the editor
                             // update its caret before checking the last character.
                             if (stop.WaitOne(18)) break;
                             var req = Interlocked.Exchange(ref pending, null);
-                            if (req != null) ProcessRequest(req, corrector);
+                            if (req != null) ProcessRequest(req, corrector, undo);
                         }
                     }
                     catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }

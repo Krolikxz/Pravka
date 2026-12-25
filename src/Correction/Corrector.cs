@@ -14,13 +14,12 @@ namespace Pravka
         private static readonly Dictionary<string, string> Known = LoadWords();
         private static readonly LayoutCorrection Layout = new LayoutCorrection(Known);
         // A partially joined phrase of N words has at most N - 1 input tokens.
-        private static readonly int MaxFragments = Math.Max(1, Known.Values.Max(p => p.Count(c => c == ' ')));
+        private static readonly int MaxFragments = Math.Max(ContextSpelling.MaxWords, Known.Values.Max(p => p.Count(c => c == ' ')));
+        private static readonly HashSet<string> PhraseStarts = IndexPhraseStarts();
         private const RegexOptions Insensitive = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         // A word in an identifier, a URL, a handle or a compound isn't a replacement target.
         private static readonly Regex Word = new Regex(
             @"(?<![\p{L}\p{M}\d_@#$/\\\-])[а-яёА-ЯЁ]+(?![\p{L}\p{M}\d_@#/\\\-])");
-        private static readonly Regex ProtectedToken = new Regex(
-            @"(?:[a-z]+://|www\.|[\w.-]+@|[/\\#@]|[\p{L}\d_-]+\.[\p{L}\d_])", Insensitive);
         private static readonly Regex Capital = new Regex(@"(?:^|[\r\n]|[.?!…][ \u00a0]+)[ \t\u00a0«„“""(]*$");
         private static readonly Regex Question = new Regex(
             @"^(?:(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|(?:под)?скажи(?:те)?(?:, пожалуйста)?)[,!: ]+)?" +
@@ -42,6 +41,23 @@ namespace Pravka
         private static readonly Regex RussianEnd = new Regex(@"[а-яёА-ЯЁ]$");
 
         public Corrector(WindowsSpelling windows) { dictionary = windows; }
+
+        private static HashSet<string> IndexPhraseStarts()
+        {
+            var starts = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string phrase in Known.Values)
+            {
+                if (phrase.IndexOf(' ') < 0) continue;
+                string[] words = phrase.Replace('ё', 'е').Split(' ');
+                string prefix = "";
+                for (int i = 0; i < words.Length - 1; i++)
+                {
+                    prefix += words[i];
+                    starts.Add(prefix);
+                }
+            }
+            return starts;
+        }
 
         private static Dictionary<string, string> LoadWords()
         {
@@ -90,8 +106,9 @@ namespace Pravka
             if (Greeting.IsMatch(left) && word != "и" && word != "от" && word != "из" && word != "всем") return true;
             if (Intro.IsMatch(left) && word != "же") return true;
             if (left.EndsWith(", пожалуйста", StringComparison.OrdinalIgnoreCase)) return true;
+            // A whole context match can arrive here as one unit ("Да он стл").
             if (Regex.IsMatch(left, @"(?:^|[.!?\r\n]\s*)(?:да|нет)$", Insensitive) &&
-                Regex.IsMatch(word, "^(?:я|мы|он|она|они|вы|ты|это|мне|спасибо)$")) return true;
+                Regex.IsMatch(word, @"^(?:я|мы|он|она|они|вы|ты|это|мне|спасибо)(?:[ \u00a0]|$)")) return true;
             if (word == "когда" && Regex.IsMatch(left, @"\b(?:приду|напишу|позвоню|вернусь|скажу|сообщу|приеду|выйду|отвечу)$", Insensitive))
                 return true;
             if (word == "пожалуйста") return BeforePlease.IsMatch(left);
@@ -99,19 +116,13 @@ namespace Pravka
             if (word == "как" || word == "когда" || word == "где" || word == "куда" ||
                 word == "почему" || word == "сколько" || word == "зачем" || word == "кто")
                 return BeforeQuestionWord.IsMatch(left);
-            if (word == "но" || word == "зато" || word == "однако" || word == "хотя") return true;
+            // Do not insert a comma before the next word disambiguates "за то, что".
+            if (word == "зато") return !Regex.IsMatch(left, @"\b(?:спасибо|благодарю|благодарим)$", Insensitive);
+            if (word == "но" || word == "однако" || word == "хотя") return true;
             if (word == "а") return !Regex.IsMatch(left, @"\b(?:буква|букву|литера|группа|класс|пункт|вариант|план|точка|точки|точку|витамин|категория)$", Insensitive);
             if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а)$", Insensitive);
             if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь)$", Insensitive);
             return word == "который" || word == "которая" || word == "которое" || word == "которые";
-        }
-
-        private static bool ProtectedAt(string text, int start, int end)
-        {
-            int a = start, b = end;
-            while (a > 0 && !Char.IsWhiteSpace(text[a - 1]) && start - a < 128) a--;
-            while (b < text.Length && !Char.IsWhiteSpace(text[b]) && b - end < 128) b++;
-            return ProtectedToken.IsMatch(text.Substring(a, b - a));
         }
 
         private static bool Space(char c) { return c == ' ' || c == '\u00a0'; }
@@ -139,25 +150,53 @@ namespace Pravka
         }
 
         private static string FindPhrase(string text, MatchCollection matches, int first,
-            bool whole, Settings settings, out int last)
+            bool whole, bool atStart, Settings settings, TextProtection protection, out int last)
         {
             last = first;
             string best = null;
             string key = "";
             int start = matches[first].Index, end = start;
+            string initial = matches[first].Value.ToLowerInvariant();
+            bool contextual = ContextSpelling.CanStart(initial);
+            if (!contextual && !PhraseStarts.Contains(initial.Replace('ё', 'е'))) return null;
+            bool clause = false;
             for (int j = first; j < matches.Count && j - first < MaxFragments; j++)
             {
                 Match part = matches[j];
-                if (j != first && (part.Index != end + 1 || !Space(text[end]))) break;
+                if (j != first && (part.Index != end + 1 || !Space(text[end])))
+                {
+                    // A previous keystroke can already have inserted the comma in "важно, что".
+                    if (j != first + 1 || !ContextSpelling.CanPrecedeClause(initial) ||
+                        part.Index != end + 2 || text[end] != ',' || !Space(text[end + 1])) break;
+                    clause = true;
+                }
                 end = part.Index + part.Length;
-                string original = part.Value, lower = original.ToLowerInvariant();
+                string original = part.Value, lower = j == first ? initial : original.ToLowerInvariant();
                 if (original != lower && original != UpperFirst(lower) && original != original.ToUpperInvariant()) break;
-                if (settings.ProtectedWord(original) || ProtectedAt(text, part.Index, end)) break;
+                if (settings.ProtectedWord(original) || protection.At(part.Index)) break;
                 key += lower.Replace('ё', 'е');
                 if (j == first || (!whole && j != matches.Count - 1)) continue;
 
+                if (contextual && j - first < ContextSpelling.MaxWords)
+                {
+                    string correction = ContextSpelling.Match(text, start, end, atStart, settings.Punctuation);
+                    if (correction != null)
+                    {
+                        best = correction;
+                        last = j;
+                        // In whole text an unchanged final word may also start
+                        // the next phrase: "хочу что бы он" + "он стл".
+                        if (whole && j + 1 < matches.Count && ContextSpelling.CanStart(lower) &&
+                            correction.EndsWith(text.Substring(part.Index - 1, part.Length + 1), StringComparison.Ordinal))
+                        {
+                            best = correction.Substring(0, correction.Length - part.Length - 1);
+                            last--;
+                        }
+                        continue;
+                    }
+                }
                 string phrase;
-                if (!Known.TryGetValue(key, out phrase) || phrase.Length <= end - start) continue;
+                if (clause || !Known.TryGetValue(key, out phrase) || phrase.Length <= end - start) continue;
                 string restored = RestoreSpaces(text.Substring(start, end - start), phrase);
                 if (restored == null) continue;
                 best = restored;
@@ -197,7 +236,8 @@ namespace Pravka
             string body = text.TrimEnd(' ', '\u00a0');
             if (!RussianEnd.IsMatch(body)) return text;
             string sentence = LastSentence.Match(body).Value.TrimStart(' ', '«', '"', '\u00a0');
-            bool ask = Question.IsMatch(sentence);
+            bool ask = Question.IsMatch(sentence) &&
+                !Regex.IsMatch(sentence, @"^что бы (?:(?:я|ты|он|она|мы|вы|они) )?ни\b", Insensitive);
             return body + (ask ? "?" : ".") + (doubleSpace ? " " : text.Substring(body.Length));
         }
 
@@ -213,9 +253,10 @@ namespace Pravka
         {
             converted = false;
             if (String.IsNullOrEmpty(text)) return text;
+            var protection = new TextProtection(text);
             if (settings.Layout)
             {
-                string mapped = Layout.Apply(text, settings, dictionary, whole, startsAtBeginning);
+                string mapped = Layout.Apply(text, settings, dictionary, whole, startsAtBeginning, protection);
                 converted = mapped != text;
                 text = mapped;
             }
@@ -226,17 +267,17 @@ namespace Pravka
             for (int i = whole ? 0 : Math.Max(0, matches.Count - MaxFragments); i < matches.Count; i++)
             {
                 Match m = matches[i];
+                if (protection.At(m.Index)) continue;
                 string phrase = null;
                 if (settings.Spelling && i + 1 < matches.Count && (startsAtBeginning || m.Index > 0))
                 {
                     int lastPart;
-                    phrase = FindPhrase(text, matches, i, whole, settings, out lastPart);
+                    phrase = FindPhrase(text, matches, i, whole, startsAtBeginning, settings, protection, out lastPart);
                     i = lastPart;
                 }
                 int end = matches[i].Index + matches[i].Length;
                 bool last = text.Length - end <= 4 && OnlyBoundary.IsMatch(text.Substring(end));
                 if (!whole && !last) continue;
-                if (ProtectedAt(text, m.Index, end)) continue;
                 processedLast = last;
                 output.Append(text, consumed, m.Index - consumed);
                 consumed = end;

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Правка · проверка редакторов Chromium</title>
+<style>
+  body { margin: 2rem auto; padding: 0 1rem; max-width: 42rem; font: 17px/1.5 "Segoe UI", sans-serif }
+  textarea, [contenteditable] { box-sizing: border-box; width: 100%; margin: .4rem 0 1rem;
+    padding: .6rem; font: inherit; border: 1px solid #8794a7; border-radius: .4rem; white-space: pre-wrap }
+  [contenteditable] p { margin: 0 }
+</style>
+<h1>Проверка редакторов Chromium</h1>
+<p>В каждом поле напечатайте «Хотел дорабоать» и пробел. Должно получиться «Хотел доработать».
+   Очистите поле и повторите с «Так же хотелось бы». Ожидается «Также хотелось бы».
+   Фраза «Сделай так же» должна остаться без изменений.</p>
+<label for="plain">Обычное поле</label>
+<textarea id="plain" rows="2"></textarea>
+<div id="label">Редактор с ролью textbox</div>
+<div id="role" role="textbox" aria-labelledby="label" contenteditable="true"><p><br></p></div>
+<div>Редактор без явной роли</div>
+<div id="msg" contenteditable="true"><p><br></p></div>
+<label for="locked">Только чтение. Текст должен остаться без изменений</label>
+<textarea id="locked" rows="1" readonly>Хотел дорабоать </textarea>
+</html>

@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
+using AutomationType = System.Windows.Automation.ControlType;
 
 namespace Pravka
 {
@@ -30,21 +31,73 @@ namespace Pravka
             {
                 File.WriteAllLines(file, new[] { "apps=Example.exe", "layout=False", "words=слово" }, Encoding.UTF8);
                 var previous = Preferences.Load(file);
+                Equal(true, previous.LearnFromUndo, "undo learning default");
+                previous.LearnFromUndo = false;
                 Equal("", previous.AllowedApps, "no permissions inferred from old settings");
                 Equal(true, previous.Excluded("Example"), "legacy exclusion");
                 const string editor = @"C:\Тест = пример\Editor.exe";
                 previous.AllowedApps = editor + @"|C:\Tools\Example.exe";
                 Preferences.Save(previous, file);
                 var loaded = Preferences.Load(file);
+                Equal(false, loaded.Copy().LearnFromUndo, "undo learning opt-out saved");
                 Equal(true, loaded.Permits(editor), "save full path including equals");
                 Equal(false, loaded.Permits(@"C:\Tools\Example.exe"), "saved exclusion wins");
                 Equal(true, loaded.ProtectedWord("слово"), "word exception preserved");
+                var copy = loaded.Copy();
+                copy.Exceptions = "ГУИ; имя,\r\nТест\tПример";
+                Equal(true, copy.ProtectedWord("пример"), "case and separators in exceptions");
+                Equal(false, copy.ProtectedWord("слово"), "new exceptions replace previous set");
+                Equal(true, loaded.ProtectedWord("слово"), "copy keeps original index intact");
+                copy.Exceptions = "";
+                Equal(false, copy.ProtectedWord("имя"), "clear indexed exceptions");
                 Equal(false, loaded.Layout, "other setting preserved");
                 loaded.AllowedApps = "";
                 Preferences.Save(loaded, file);
                 Equal(false, Preferences.Load(file).Permits(editor), "revoked access stays revoked");
             }
             finally { File.Delete(file); }
+        }
+
+        private static void EditorTypes()
+        {
+            Equal(true, AccessibleField.IsEditorCandidate(AutomationType.Edit), "text field");
+            Equal(true, AccessibleField.IsEditorCandidate(AutomationType.Document), "document");
+            Equal(true, AccessibleField.IsEditorCandidate(AutomationType.Group), "rich editor candidate");
+            Equal(false, AccessibleField.IsEditorCandidate(AutomationType.Text), "nested text event");
+            Equal(false, AccessibleField.IsEditorCandidate(AutomationType.Pane), "container event");
+            Equal(true, AccessibleField.IsRichEditor("Chrome", true, false), "editable content");
+            Equal(false, AccessibleField.IsRichEditor("Chrome", true, true), "read-only group");
+            Equal(false, AccessibleField.IsRichEditor("Chrome", true, null), "unknown editability");
+            Equal(false, AccessibleField.IsRichEditor("Chrome", false, false), "unfocusable group");
+            Equal(false, AccessibleField.IsRichEditor("WPF", true, false), "ordinary group");
+        }
+
+        private static void TechnicalText()
+        {
+            foreach (string token in new[] { "ключ=превет", "--имя=превет", "аргумент=«превет»",
+                "модуль::превет", "$превет", "${превет}", "{превет}", "%превет%", "превет()",
+                "`превет`", "`в течении дня`", "`Ghbdtn rfr ltkf`", "`начало ckjdj превет",
+                "```\r\nпревет как дела\r\nckjdj\r\n```" })
+            {
+                Full(token, token);
+                Live(token + " ", token + " ");
+            }
+            Full("проверь `превет ckjdj` и проетк", "Проверь `превет ckjdj` и проект.");
+            Full("пример\r\n```\r\nв течении дня\r\n```\r\nспасиба", "Пример\r\n```\r\nв течении дня\r\n```\r\nСпасибо.");
+            Full("в будующем обноивть проетк", "В будущем обновить проект.");
+            Live("Значение=превет  ", "Значение=превет  ");
+            Live("Код `пример ckjdj ", "Код `пример ckjdj ");
+            Live("Код `пример превет  ", "Код `пример превет  ");
+            Live("Код `пример` превет ", "Код `пример` привет ");
+            Live("Пример.\n", "Пример.\n");
+            Live("Проверь (превет ", "Проверь (привет ");
+            Full("print(превет)", "print(превет)");
+            Live("print(превет,", "print(превет,");
+            Live("{jhjij ", "Хорошо ");
+            Live("В течении дня=значение ", "В течении дня=значение ");
+            bool converted;
+            engine.Apply("Код `пример ckjdj ", defaults, false, true, out converted);
+            Equal(false, converted, "no layout switch inside code");
         }
 
         private static void Switching()
@@ -193,6 +246,7 @@ namespace Pravka
             if (args.Length != 0 && args[0] == "--host") return Host();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length != 0 && args[0] == "--live") return Interactive.Run();
+            if (args.Length != 0 && args[0] == "--undo") return Interactive.Run(true);
             if (args.Length != 0 && args[0] == "--switch") return Interactive.SwitchLanguage(false);
             if (args.Length != 0 && args[0] == "--external") return Interactive.SwitchLanguage(true);
             if (args.Length != 0 && args[0] == "--approved") return Interactive.ApprovedEditor("--external");
@@ -211,6 +265,10 @@ namespace Pravka
             Updates();
             ApplicationPreferences();
             Language();
+            Context();
+            TechnicalText();
+            UndoLearning();
+            EditorTypes();
             Switching();
             LayoutAndCase();
             PhraseSpacing();

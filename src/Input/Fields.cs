@@ -185,11 +185,22 @@ namespace Pravka
                 Message(PasswordChar, 0, IntPtr.Zero) == 0;
         }
 
-        public Snapshot Read()
+        public Snapshot Read() { return Read(false); }
+
+        // A native Undo can select the restored suffix in our own preview.
+        // This read is for comparison only and never feeds a new edit.
+        internal Snapshot ReadPreviewUndo() { return Read(true); }
+
+        private Snapshot Read(bool previewUndo)
         {
             if (!Editable()) return null;
             int start, end;
-            if (!Selection(out start, out end) || start != end || start == 0) return null;
+            if (!Selection(out start, out end) || end == 0) return null;
+            if (start != end)
+            {
+                if (!previewUndo || end - start > 56) return null;
+                start = end;
+            }
             int line = (int)Message(LineFromChar, start, IntPtr.Zero);
             int first = (int)Message(LineIndex, line, IntPtr.Zero);
             int column = start - first;
@@ -252,12 +263,24 @@ namespace Pravka
             this.source = source;
         }
 
-        internal static bool EndsAtBoundary(TextPatternRange caret)
+        internal static bool IsEditorCandidate(ControlType type)
         {
-            if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0 ||
-                Object.Equals(caret.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true)) return false;
+            return type == ControlType.Edit || type == ControlType.Document || type == ControlType.Group;
+        }
+
+        internal static bool IsRichEditor(string framework, bool focusable, object readOnly)
+        {
+            return framework == "Chrome" && focusable && Object.Equals(readOnly, false);
+        }
+
+        private const TextPatternRangeEndpoint Start = TextPatternRangeEndpoint.Start;
+        private const TextPatternRangeEndpoint End = TextPatternRangeEndpoint.End;
+
+        private bool EndsAtBoundary(TextPatternRange document)
+        {
             var tail = caret.Clone();
-            if (tail.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -1) != -1) return false;
+            if (tail.MoveEndpointByUnit(Start, TextUnit.Character, -1) != -1 ||
+                tail.CompareEndpoints(Start, document, Start) < 0) return false;
             string value = tail.GetText(2);
             return value != null && value.Length == 1 && LiveCorrection.IsDelimiter(value[0]);
         }
@@ -269,8 +292,8 @@ namespace Pravka
                 !element.Current.HasKeyboardFocus || !element.Current.IsEnabled ||
                 !Object.Equals(element.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true), false))
                 return null;
-            ControlType type = element.Current.ControlType;
-            if (type != ControlType.Edit && type != ControlType.Document) return null;
+            var type = element.Current.ControlType;
+            if (!IsEditorCandidate(type)) return null;
             object value;
             bool editable = false;
             if (element.TryGetCurrentPattern(ValuePattern.Pattern, out value))
@@ -280,12 +303,19 @@ namespace Pravka
             }
             if (!element.TryGetCurrentPattern(TextPattern.Pattern, out value)) return null;
             var pattern = (TextPattern)value;
-            if (!editable && !Object.Equals(pattern.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute), false))
+            // A bare contenteditable (without role="textbox") is exposed as
+            // Group in Chromium. Require explicit evidence of editability.
+            if (type == ControlType.Group)
+            {
+                if (!IsRichEditor(element.Current.FrameworkId, element.Current.IsKeyboardFocusable,
+                    pattern.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute))) return null;
+            }
+            else if (!editable && !Object.Equals(pattern.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute), false))
                 return null;
             return pattern;
         }
 
-        public Snapshot Read()
+        private TextPatternRange FocusedDocument()
         {
             AutomationElement element;
             var pattern = FocusedText(target, out element);
@@ -293,26 +323,65 @@ namespace Pravka
             var ranges = pattern.GetSelection();
             if (ranges == null || ranges.Length != 1) return null;
             caret = ranges[0];
-            if (caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0)
-                return null;
-            var readOnly = caret.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
-            if (Object.Equals(readOnly, true)) return null;
+            if (caret.CompareEndpoints(Start, caret, End) != 0 ||
+                Object.Equals(caret.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true)) return null;
+            var document = pattern.DocumentRange;
+            if (caret.CompareEndpoints(Start, document, Start) <= 0) return null;
+            if (caret.CompareEndpoints(End, document, End) > 0)
+            {
+                // Chromium can describe the same insertion point as the end of
+                // a text node or the end of the editor. Accept it only when a
+                // step back from both lands on exactly the same character.
+                var previous = caret.Clone();
+                var last = document.Clone();
+                last.MoveEndpointByRange(Start, document, End);
+                if (previous.MoveEndpointByUnit(Start, TextUnit.Character, -1) != -1 ||
+                    last.MoveEndpointByUnit(Start, TextUnit.Character, -1) != -1 ||
+                    last.CompareEndpoints(Start, document, Start) < 0 ||
+                    previous.CompareEndpoints(Start, last, Start) != 0) return null;
+                caret = document.Clone();
+                caret.MoveEndpointByRange(Start, document, End);
+            }
+            return document;
+        }
+
+        public bool AtBoundary()
+        {
+            var document = FocusedDocument();
+            return document != null && EndsAtBoundary(document);
+        }
+
+        public Snapshot ReadAtBoundary() { return Read(true); }
+        public Snapshot Read() { return Read(false); }
+
+        private Snapshot Read(bool requireBoundary)
+        {
+            var document = FocusedDocument();
+            if (document == null || (requireBoundary && !EndsAtBoundary(document))) return null;
             var range = caret.Clone();
-            int moved = range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -Snapshot.Limit);
-            if (moved >= 0) return null;
+            if (range.MoveEndpointByUnit(Start, TextUnit.Character, -Snapshot.Limit) >= 0) return null;
+            // Some Chromium providers move past the beginning of a contenteditable
+            // into other controls. Clamp the range before requesting any text.
+            int offset = range.CompareEndpoints(Start, document, Start);
+            if (offset < 0) range.MoveEndpointByRange(Start, document, Start);
+            if (range.CompareEndpoints(Start, document, Start) < 0 ||
+                range.CompareEndpoints(End, document, End) > 0) return null;
             string text = range.GetText(Snapshot.Limit + 1);
             if (String.IsNullOrEmpty(text) || text.Length > Snapshot.Limit) return null;
-            int[] id = element.GetRuntimeId();
+            int[] id = source.GetRuntimeId();
             if (id == null || id.Length == 0) return null;
-            return new Snapshot(text, -moved < Snapshot.Limit, -moved, String.Join(".", id));
+            return new Snapshot(text, offset <= 0, text.Length, String.Join(".", id));
         }
 
         public bool Replace(Snapshot snapshot, Edit change)
         {
             uint time = Native.LastInput();
+            var document = FocusedDocument();
+            if (document == null) return false;
             var suffix = caret.Clone();
             if (suffix.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character,
                     -change.OldText.Length) != -change.OldText.Length ||
+                suffix.CompareEndpoints(Start, document, Start) < 0 ||
                 suffix.GetText(change.OldText.Length + 1) != change.OldText) return false;
             // Submit selection and Unicode text as one input batch. Never send
             // Enter, delete, Ctrl+A, or a clipboard command to another application.

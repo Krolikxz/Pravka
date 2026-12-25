@@ -15,7 +15,6 @@ namespace Pravka
         private const string Letters = "ёйцукенгшщзхъфывапролджэячсмитьбю" +
                                        "ЁЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ";
         private static readonly Regex Tokens = new Regex(@"\S+");
-        private static readonly Regex Domain = new Regex(@"[a-zA-Z]\.[a-zA-Z]{2,}");
         private static readonly HashSet<string> English = new HashSet<string>(
             ("the and you for are her hey she him his who our yes now one not how all " +
              "hello world this that what where here when how have just test code " +
@@ -75,7 +74,7 @@ namespace Pravka
         {
             // Validate a complete token, never a substring of a handle, path,
             // identifier, web address or a mixed Cyrillic/Latin spelling.
-            if (token.Length < 3 || token.Length > 40 || Domain.IsMatch(token)) return token;
+            if (token.Length < 3 || token.Length > 40) return token;
             int a = 0, b = token.Length;
             while (a < b && "«„“(".IndexOf(token[a]) >= 0) a++;
             while (b > a && "»”!?…)".IndexOf(token[b - 1]) >= 0) b--;
@@ -91,16 +90,17 @@ namespace Pravka
             return token;
         }
 
-        public string Apply(string text, Settings options, WindowsSpelling dictionary, bool whole, bool atStart)
+        public string Apply(string text, Settings options, WindowsSpelling dictionary, bool whole, bool atStart,
+            TextProtection protection)
         {
             if (whole)
-                return Tokens.Replace(text, m => Token(m.Value, options, dictionary));
+                return Tokens.Replace(text, m => protection.At(m.Index) ? m.Value : Token(m.Value, options, dictionary));
             int end = text.Length;
             while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\u00a0')) end--;
             if (end == 0 || text.Length - end > 2) return text;
             int start = end;
             while (start > 0 && !Char.IsWhiteSpace(text[start - 1])) start--;
-            if (start == 0 && !atStart) return text;
+            if (start == end || (start == 0 && !atStart) || protection.At(start)) return text;
             string raw = text.Substring(start, end - start);
             string result = Token(raw, options, dictionary);
             if (result == raw) return text;

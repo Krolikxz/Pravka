@@ -33,6 +33,11 @@ namespace Pravka
         private static void Updates()
         {
             const string page = Release.Releases + "/tag/";
+            var patch = Release.ParseLocation(page + "v1.6.1");
+            Equal(new Version(1, 6, 1, 0), patch.Version, "third component is the build");
+            Equal("Pravka-1.6.1.zip", patch.Archive, "patch archive");
+            Equal(true, Release.ParseLocation(page + "v1.6").Version < patch.Version &&
+                patch.Version < Release.ParseLocation(page + "v1.7").Version, "build between feature releases");
             var next = Release.ParseLocation(page + "v1.10");
             Equal(true, next.Version > new Version(1, 9, 0, 0), "numeric version");
             Equal(true, Release.ParseLocation(page + "v1.9.4").Version < next.Version, "patch version");
