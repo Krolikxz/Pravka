@@ -101,6 +101,7 @@ namespace Pravka
 
         internal static bool TypeReplacement(Edit edit)
         {
+            if (edit.LongPunctuation) return false;
             const uint Up = 2, Extended = 1, Unicode = 4;
             const ushort Shift = 0x10, Left = 0x25;
             var events = new List<Input>();
@@ -117,6 +118,54 @@ namespace Pravka
                 events.Add(Key(0, c, Unicode | Up));
             }
             return SendInput((uint)events.Count, events.ToArray(), Marshal.SizeOf(typeof(Input))) == events.Count;
+        }
+
+        private static void Arrow(List<Input> events, ushort key, int count)
+        {
+            const uint Extended = 1, Up = 2;
+            for (int i = 0; i < count; i++)
+            {
+                events.Add(Key(key, 0, Extended));
+                events.Add(Key(key, 0, Extended | Up));
+            }
+        }
+
+        private static void Punctuation(List<Input> events, char c)
+        {
+            const uint Unicode = 4, Up = 2;
+            events.Add(Key(0, c, Unicode));
+            events.Add(Key(0, c, Unicode | Up));
+        }
+
+        // A single batch prevents normal keystrokes interleaving with cursor
+        // movement. Never select any of the user's words or retype a sentence.
+        internal static bool TypePunctuation(Edit edit, IntPtr expectedFocus, uint inputTime)
+        {
+            if (!edit.LongPunctuation) return false;
+            const ushort Shift = 0x10, Left = 0x25, Right = 0x27;
+            var events = new List<Input>();
+            if (edit.Ending != '\0')
+            {
+                events.Add(Key(Shift, 0, 0));
+                Arrow(events, Left, 2);
+                events.Add(Key(Shift, 0, 2));
+                Punctuation(events, edit.Ending);
+                Punctuation(events, ' ');
+            }
+            Arrow(events, Left, edit.OldText.Length);
+            int position = 0;
+            foreach (int gap in edit.CommaOffsets)
+            {
+                Arrow(events, Right, gap - position);
+                Punctuation(events, ',');
+                position = gap;
+            }
+            Arrow(events, Right, edit.OldText.Length - position);
+            var batch = events.ToArray();
+            var target = Target.Current();
+            if (target == null || target.Focus != expectedFocus || !KeysReleased() || LastInput() != inputTime)
+                return false;
+            return SendInput((uint)batch.Length, batch, Marshal.SizeOf(typeof(Input))) == batch.Length;
         }
     }
 }

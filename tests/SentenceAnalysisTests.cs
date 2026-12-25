@@ -35,6 +35,35 @@ namespace Pravka
             Equal(null, SentenceAnalysis.SentenceAt(text, -1, 0), "invalid start");
             Equal(null, SentenceAnalysis.SentenceAt(text, 1, int.MaxValue), "invalid selection length");
 
+            const string original = "Я помню как мы вошли в дом который стоял на берегу реки " +
+                "и как хозяин показал нам комнату из окна которой было видно старую пристань " +
+                "где каждое утро собирались рыбаки чтобы вместе выйти на воду до восхода солнца.";
+            var report = new SentenceReport { Text = original, Suggestion = original.Replace("помню как", "помню, как")
+                .Replace("дом который", "дом, который").Replace("реки и", "реки, и").Replace("комнату из", "комнату, из")
+                .Replace("пристань где", "пристань, где").Replace("рыбаки чтобы", "рыбаки, чтобы"),
+                Note = "В предложении несколько придаточных частей." };
+            foreach (var part in report.Suggestion.Split(','))
+                report.Links.Add(new SyntaxLink("Часть предложения", part.Trim(), "Связь между частями."));
+            Equal(original, SentenceAnalysis.SentenceAt(original, original.Length, 0), "long sentence at caret");
+            using (var dialog = new SentenceAnalysis(report))
+            {
+                Layout(dialog);
+                var panel = Descendants(dialog).OfType<FlowLayoutPanel>().Single();
+                var labels = Descendants(dialog).OfType<Label>().ToArray();
+                var source = labels.Single(l => l.Text == original);
+                Equal(true, panel.AutoScroll && !panel.WrapContents, "long report scrolls vertically");
+                Equal(true, source.Parent == panel && source.AutoSize && !source.AutoEllipsis, "full original in report");
+                Equal(true, labels.Single(l => l.Text == report.Suggestion).Parent == panel, "long suggestion in report");
+                Equal(true, labels.Single(l => l.Text == report.Note).Parent == panel, "long report explanation");
+                Equal(report.Links.Count, panel.Controls.OfType<Label>().Count(l => l.Text.Contains("·")),
+                    "all sentence parts present");
+            }
+            using (var dialog = new SentenceAnalysis(new SentenceReport { Text = original, Note = "Фраза не разобрана." }))
+                Equal(true, Descendants(dialog).OfType<FlowLayoutPanel>().Single().Controls.OfType<Label>()
+                    .Any(l => l.Text == original), "long original remains readable without a suggestion");
+            using (var dialog = new SentenceAnalysis(new SentenceReport { Text = "Мы пришли." }))
+                Equal(true, dialog.Controls.OfType<Label>().Any(l => l.Text == "Мы пришли."), "short source in header");
+
             var settings = new Settings { Spelling = true, Syntax = true };
             using (var logo = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
             using (var window = new MainWindow(settings, logo, false, true, delegate { }, delegate { }))

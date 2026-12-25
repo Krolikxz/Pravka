@@ -24,19 +24,19 @@ namespace Pravka
         internal readonly List<SyntaxLink> Links = new List<SyntaxLink>();
     }
 
-    // Analyze complete short clauses only. The dialog and the correction
+    // Analyze complete sentences only. The dialog and the correction
     // engine use the same parse. No text is retained between calls.
     internal static class SentenceSyntax
     {
         private static readonly char[] Stops = ".!?…\r\n".ToCharArray();
         private static readonly Regex Simple = new Regex(
-            @"\A[а-яёА-ЯЁ]{1,40}(?:[ \u00a0][а-яёА-ЯЁ]{1,40}){1,9}[.!?…]*\z");
+            @"\A[а-яёА-ЯЁ]{1,40}(?:[ \u00a0][а-яёА-ЯЁ]{1,40}){1,23}[.!?…]*\z");
         private static readonly Regex Word = new Regex(@"[а-яёА-ЯЁ]+");
 
         private static bool Space(char c) { return c == ' ' || c == '\u00a0' || c == '\t'; }
 
         internal static string Apply(string text, Settings settings, bool whole, bool atStart, bool doubleSpace,
-            out bool statement)
+            out bool statement, bool allowLong = false)
         {
             statement = false;
             int limit = text.Length;
@@ -62,7 +62,7 @@ namespace Pravka
                 if (!boundary || (!whole && end != limit)) continue;
                 while (start < end && Space(text[start])) start++;
                 while (end > start && Space(text[end - 1])) end--;
-                if (end - start < 3 || end - start > Snapshot.Limit || protection.At(start) ||
+                if (end - start < 3 || end - start > Snapshot.SentenceLimit || protection.At(start) ||
                     protection.At(end - 1)) continue;
                 string fragment = text.Substring(start, end - start);
                 bool declarative = false;
@@ -77,7 +77,9 @@ namespace Pravka
             }
             if (output == null) return text;
             string result = output.Append(text, consumed, text.Length - consumed).ToString();
-            return !whole && Edit.Difference(text, result) == null ? text : result;
+            if (whole) return result;
+            var edit = allowLong ? Edit.SentenceDifference(text, result) : Edit.Difference(text, result);
+            return edit == null ? text : result;
         }
 
         internal static SentenceReport Explain(string text, Settings settings)
@@ -86,9 +88,13 @@ namespace Pravka
             bool statement;
             var punctuation = ClausePunctuation.Analyze(text, settings, out statement);
             if (punctuation != null) return punctuation;
-            if (text.Length > Snapshot.Limit || !Simple.IsMatch(text))
+            if (text.Length > Snapshot.SentenceLimit)
+                return new SentenceReport { Text = text, Note = "Длина предложения превышает " +
+                    Snapshot.SentenceLimit + " символа. Выберите более короткое предложение." };
+            if (!Simple.IsMatch(text))
                 return new SentenceReport { Text = text, Note =
-                    "Выберите простое предложение из 2–10 слов или короткое сложное предложение с союзом." };
+                    "Не удалось уверенно определить связи. Для проверки запятых выберите предложение " +
+                    "до 128 слов, для проверки согласования — до 24 слов." };
             return Analyze(text, settings);
         }
 

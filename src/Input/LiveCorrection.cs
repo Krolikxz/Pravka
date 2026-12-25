@@ -82,7 +82,7 @@ namespace Pravka
 
         internal static bool IsDelimiter(char c)
         {
-            return " \u00a0.,:;!?".IndexOf(c) >= 0;
+            return " \u00a0.,:;!?…".IndexOf(c) >= 0;
         }
 
         internal static bool EndsWord(string text)
@@ -237,15 +237,35 @@ namespace Pravka
             }
         }
 
+        private static Edit Propose(Snapshot original, Settings options, Corrector corrector, UndoMemory undo,
+            bool allowLong, out string fixedText, out bool converted)
+        {
+            string proposed = corrector.Apply(original.Text, options, false, original.AtStart, out converted, allowLong);
+            fixedText = options.LearnFromUndo ? undo.PreserveWord(original.Text, proposed) : proposed;
+            if (fixedText != proposed) converted = false;
+            return allowLong ? Edit.SentenceDifference(original.Text, fixedText) : Edit.Difference(original.Text, fixedText);
+        }
+
         private void ProcessRequest(Request req, Corrector corrector, UndoMemory undo)
         {
             if (!Current(req) || !req.Target.Allowed(req.Settings, pid, preview)) return;
+            bool local = req.Source == null && req.Target.Focus == preview && req.Target.Pid == pid;
+            if (req.Source == null && !local) return;
+            bool allowLong = req.Settings.Punctuation;
+            Func<bool> sentenceAllowed = delegate
+            {
+                if (!allowLong || !Current(req) || !req.Target.Allowed(req.Settings, pid, preview)) return false;
+                if (local || req.Source.NativeHandle == IntPtr.Zero) return true;
+                AutomationElement focused;
+                return AccessibleField.FocusedText(req.Target, out focused) != null &&
+                    Automation.Compare(req.Sender, focused) && Current(req);
+            };
             IField field;
             Snapshot original;
             if (req.Source == null || req.Source.NativeHandle != IntPtr.Zero)
             {
                 if (!NativeField.Handles(req.Target.Focus)) return;
-                var native = new NativeField(req.Target.Focus);
+                var native = new NativeField(req.Target.Focus, local, sentenceAllowed, req.Settings.DoubleSpace);
                 if (req.Source == null && req.Delimiter == '\u001a')
                 {
                     var restored = native.ReadPreviewUndo();
@@ -258,7 +278,8 @@ namespace Pravka
             }
             else
             {
-                var accessible = new AccessibleField(req.Target, req.Sender);
+                var accessible = new AccessibleField(req.Target, req.Sender,
+                    allowLong ? sentenceAllowed : null, req.Settings.DoubleSpace);
                 field = accessible;
                 original = accessible.ReadAtBoundary();
             }
@@ -267,16 +288,18 @@ namespace Pravka
             else if (undo.Observe(original, Environment.TickCount)) return;
             if (original == null || original.Text.Length == 0) return;
             char last = original.Text[original.Text.Length - 1];
-            if (!EndsWord(original.Text) || (req.Source == null && last != req.Delimiter)) return;
+            if (!EndsWord(original.Text) || (local && last != req.Delimiter)) return;
             bool converted;
-            string proposed = corrector.Apply(original.Text, req.Settings, false, original.AtStart, out converted);
-            string fixedText = req.Settings.LearnFromUndo ? undo.PreserveWord(original.Text, proposed) : proposed;
-            if (fixedText != proposed) converted = false;
-            var edit = Edit.Difference(original.Text, fixedText);
+            string fixedText;
+            var edit = Propose(original, req.Settings, corrector, undo, allowLong, out fixedText, out converted);
+            // A word correction at the caret and a distant comma cannot be
+            // combined in one long edit. Keep the ordinary short correction.
+            if (allowLong && edit == null && original.Text != fixedText && Current(req))
+                edit = Propose(original, req.Settings, corrector, undo, false, out fixedText, out converted);
             if (edit == null || !Current(req)) return;
             string pair = req.Settings.LearnFromUndo ? undo.Pair(original.Text, fixedText) : null;
             // Give Shift a chance to be released after a punctuation mark.
-            if (".,:;!?".IndexOf(last) >= 0 && stop.WaitOne(80)) return;
+            if (".,:;!?…".IndexOf(last) >= 0 && stop.WaitOne(80)) return;
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 uint time = Native.LastInput();

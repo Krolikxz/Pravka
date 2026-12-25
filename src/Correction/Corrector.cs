@@ -139,7 +139,7 @@ namespace Pravka
                 return true;
             if (word == "пожалуйста") return BeforePlease.IsMatch(left);
             if (word == "что") return BeforeChto.IsMatch(left) && !WaitAfterChto.IsMatch(left);
-            if (word == "как" || word == "когда" || word == "где" || word == "куда" ||
+            if (word == "когда" || word == "где" || word == "куда" ||
                 word == "почему" || word == "сколько" || word == "зачем" || word == "кто")
                 return BeforeQuestionWord.IsMatch(left);
             // Do not insert a comma before the next word disambiguates "за то, что".
@@ -147,7 +147,7 @@ namespace Pravka
             if (word == "но" || word == "однако") return true;
             if (word == "а") return !Regex.IsMatch(left, @"\b(?:буква|букву|литера|группа|класс|пункт|вариант|план|точка|точки|точку|витамин|категория)$", Insensitive);
             if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а|но|то|того|тем|что|или)$", Insensitive);
-            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь|лишь|что|случае|разве|ну|или|когда|хотя)$", Insensitive);
+            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь|лишь|что|чтобы|как|случае|разве|ну|или|либо|когда|хотя|ни)$", Insensitive);
             // Wait for the rest of «хотя бы», «в который раз» and relative clauses.
             return false;
         }
@@ -258,6 +258,17 @@ namespace Pravka
             char space = prefix[prefix.Length - 1];
             if (space != ' ' && space != '\u00a0') return prefix;
             string left = prefix.Substring(0, prefix.Length - 1);
+            // A following word distinguishes a question from «как раз»,
+            // «как минимум» or a comparison without a subordinate clause.
+            if (left.Length > 4 && left.EndsWith("как", StringComparison.OrdinalIgnoreCase) &&
+                Space(left[left.Length - 4]) && !settings.ProtectedWord("как") &&
+                word != "раз" && word != "минимум" && word != "максимум" && word != "будто" && word != "угодно" &&
+                word != "есть" && word != "ни")
+            {
+                var governor = BeforeQuestionWord.Match(left.Substring(0, left.Length - 4));
+                if (governor.Success && !settings.ProtectedWord(governor.Value))
+                    return prefix.Insert(left.Length - 4, ",");
+            }
             if (word != "угодно" && word != "попало" && left.Length > 4 &&
                 left.EndsWith("что", StringComparison.OrdinalIgnoreCase) && Space(left[left.Length - 4]) &&
                 !settings.ProtectedWord("что"))
@@ -306,7 +317,8 @@ namespace Pravka
             return Apply(text, settings, whole, startsAtBeginning, out converted);
         }
 
-        public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted)
+        public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted,
+            bool allowLong = false)
         {
             converted = false;
             if (String.IsNullOrEmpty(text)) return text;
@@ -363,7 +375,7 @@ namespace Pravka
             bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
             bool statement = false;
             if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))
-                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement);
+                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement, allowLong);
             return finish && (whole || doubleSpace) ? Finish(result, doubleSpace, statement) : result;
         }
     }

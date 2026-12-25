@@ -29,6 +29,7 @@ namespace Pravka
                 const string example = "Мы стали сильнее. Деталь из стали.";
                 const string phrase = "Новая программа работают.";
                 const string complex = "Книга которую ты дал лежит на столе.";
+                string longInput = LongSentence.Replace(",", "") + ".";
                 var editor = window.Editor;
                 var action = Descendants(window).OfType<Button>().Single(b => b.Text == "Взять пример");
                 var syntax = Descendants(window).OfType<Button>().Single(b => b.Text == "Разбор фразы");
@@ -104,14 +105,32 @@ namespace Pravka
                     {
                         Equal(complex, editor.Text, "punctuation preview is read-only");
                         Equal(complex, editor.SelectedText, "punctuation preview preserves selection");
-                        editor.Text = phrase + " ученики учиться. партия закончилась патом. " + complex;
+                        editor.Text = longInput;
+                        editor.SelectAll();
+                        step++;
+                        syntax.PerformClick();
+                    }
+                    else if (step == 9 && sentence != null && sentence.Visible)
+                    {
+                        var labels = Descendants(sentence).OfType<Label>().Select(l => l.Text).ToArray();
+                        Equal(true, labels.Contains(longInput), "full text available in long report");
+                        Equal(true, labels.Contains(LongSentence + "."), "all commas in long report");
+                        Equal(5, labels.Count(l => l.Contains("·") && l.Contains("Придаточная часть")),
+                            "all subordinate parts in dialog");
+                        step++;
+                        sentence.Close();
+                    }
+                    else if (step == 10 && sentence == null)
+                    {
+                        Equal(longInput, editor.SelectedText, "long sentence stays selected");
+                        editor.Text = phrase + " ученики учиться. партия закончилась патом. " + complex + " " + longInput;
                         step++;
                         check.PerformClick();
                     }
-                    else if (step == 9 && check.Enabled)
+                    else if (step == 11 && check.Enabled)
                     {
                         Equal("Новая программа работает. Ученики учатся. Партия закончилась патом. " +
-                            "Книга, которую ты дал, лежит на столе.",
+                            "Книга, которую ты дал, лежит на столе. " + LongSentence + ".",
                             editor.Text, "manual correction after analysis");
                         editor.Clear();
                         Equal("Взять пример", action.Text, "sample available again");
@@ -123,7 +142,7 @@ namespace Pravka
                 };
                 Application.Run(window);
                 Console.WriteLine("Analysis dialog checks: {0}, failures: {1}", total, failures);
-                return step == 10 && failures == 0 ? 0 : 1;
+                return step == 12 && failures == 0 ? 0 : 1;
             }
         }
 

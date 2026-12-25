@@ -1,17 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Pravka
 {
     // Work on a complete sentence. Offsets always refer to the original text,
     // including existing commas and non-breaking spaces.
-    internal sealed class ClausePunctuation
+    internal sealed partial class ClausePunctuation
     {
         private static readonly Regex Sentence = new Regex(
-            @"\A[а-яёА-ЯЁ]{1,40}(?:,?[ \u00a0][а-яёА-ЯЁ]{1,40}){2,31}[.!?…]*\z");
+            @"\A[а-яёА-ЯЁ]{1,40}(?:,?[ \u00a0]{1,8}[а-яёА-ЯЁ]{1,40}){2,127}[.!?…]*\z");
         private static readonly Regex Word = new Regex(@"[а-яёА-ЯЁ]+");
         private static readonly Regex Marker = new Regex(
             @"\b(?:если|хотя|когда|пока|поскольку|что|чтобы|как|чем|где|куда|откуда|почему|зачем|кто|котор[а-яё]+|и)\b",
@@ -20,7 +19,7 @@ namespace Pravka
             "несмотря на то что".Split(), "в то время как".Split(), "в случае если".Split(),
             "после того как".Split(), "до того как".Split(), "с тех пор как".Split(),
             "перед тем как".Split(), "для того чтобы".Split(), "вместо того чтобы".Split(),
-            "потому что".Split(), "так как".Split(), "как только".Split(), "прежде чем".Split(),
+            "потому что".Split(), "так как".Split(), "как только".Split(), "как если бы".Split(), "прежде чем".Split(),
             "даже если".Split(), "только если".Split(), "лишь если".Split()
         };
         private static readonly HashSet<string> Initial = new HashSet<string>(
@@ -32,9 +31,14 @@ namespace Pravka
              "увидеть видеть слышать услышать заметить замечать помнить вспомнить забыть понимать понять " +
              "объяснять объяснить показать показывать рассказать спросить спрашивать уточнить решить " +
              "ожидать надеяться верить подтвердить выяснить выясниться оказаться чувствовать бояться " +
-             "опасаться предполагать полагать договориться предупредить напомнить").Split());
+             "опасаться предполагать полагать договориться предупредить напомнить обещать пообещать " +
+             "признаться признать передать выяснять уточнять ответить отвечать " +
+             "проверить проверять попросить доказать удивиться обнаружить осознать представить " +
+             "рассказывать догадаться наблюдать посмотреть обсуждать обсудить поговорить").Split());
+        private static readonly HashSet<string> Predicatives = new HashSet<string>(
+            "уверен уверена уверены ясно понятно важно интересно известно видно слышно жаль рад рада рады".Split());
         private static readonly HashSet<string> Joined = new HashSet<string>(
-            "и а но или либо что чтобы если хотя когда не только даже лишь особенно именно".Split());
+            "и а но или либо что чтобы если хотя когда не ни только даже лишь особенно именно".Split());
 
         private readonly string text;
         private readonly SyntaxWord[] words;
@@ -50,7 +54,7 @@ namespace Pravka
         internal static SentenceReport Analyze(string text, Settings settings, out bool statement)
         {
             statement = false;
-            if (text.Length > Snapshot.Limit || !Sentence.IsMatch(text) || !Marker.IsMatch(text)) return null;
+            if (text.Length > Snapshot.SentenceLimit || !Sentence.IsMatch(text) || !Marker.IsMatch(text)) return null;
             var tokens = new List<SyntaxWord>();
             foreach (Match m in Word.Matches(text))
             {
@@ -76,13 +80,6 @@ namespace Pravka
                 ((!Has(i, "NOUN") && !Has(i, "ADJF")) || Has(i, "indc"));
         }
 
-        private int Predicate(int start, int end, bool infinitive = false)
-        {
-            for (int i = start; i < end; i++)
-                if (Verb(i) || (infinitive && Has(i, "INFN"))) return i;
-            return -1;
-        }
-
         private static bool Agrees(MorphReading subject, MorphReading verb)
         {
             if (subject.Has("plur") != verb.Has("plur")) return false;
@@ -105,8 +102,10 @@ namespace Pravka
         private bool SubjectFirst(int i, int end, bool coordinated = false)
         {
             int verb = i + 1;
-            while (verb < end && (At(verb) == "не" || At(verb) == "уже" || At(verb) == "тоже" ||
-                At(verb) == "сразу" || At(verb) == "ещё" || At(verb) == "еще" || At(verb) == "бы")) verb++;
+            while (verb < end && verb - i <= 4 && !Comma(verb) &&
+                (At(verb) == "не" || At(verb) == "уже" || At(verb) == "тоже" || At(verb) == "сразу" ||
+                 At(verb) == "ещё" || At(verb) == "еще" || At(verb) == "бы" || At(verb) == "наконец" ||
+                 At(verb) == "обязательно" || (Has(verb, "NPRO") && !Has(verb, "nomn")))) verb++;
             if (verb >= end || Comma(verb) || !Pair(i, verb)) return false;
             // In «он сел и чай выпил» the second noun can be an object
             // of another verb with the original subject.
@@ -126,170 +125,24 @@ namespace Pravka
             return Initial.Contains(At(i)) ? 1 : 0;
         }
 
-        // The second clause needs its own subject and predicate, a clear
-        // personal/imperative verb, or an explicit «если … то» boundary.
-        private int MainStart(int marker, int length)
-        {
-            int start = marker + length;
-            bool infinitive = At(start - 1) == "чтобы" || At(marker) == "прежде";
-            int first = start;
-            for (; first < count; first++)
-            {
-                if (Comma(first) || Initial.Contains(At(first)) || At(first) == "что") return -1;
-                if (Verb(first) || (infinitive && Has(first, "INFN")) ||
-                    (At(first) == "есть" && Has(first + 1, "nomn")) ||
-                    (Has(first, "ADJS") && !Has(first, "ADVB") &&
-                        (Pair(first - 1, first) || Pair(first + 1, first)))) break;
-            }
-            for (int i = first + 1; i < count; i++)
-            {
-                if (At(start - 1) == "если" && (At(i) == "то" || At(i) == "тогда") &&
-                    (SubjectFirst(i + 1, count) || Verb(i + 1))) return i;
-                if (At(i) == "или" || Marker.IsMatch(At(i))) break;
-                if (Comma(i) && Predicate(i, count) >= 0) return i;
-                if (At(i) == "не" && Verb(i + 1) && Has(i + 1, "impr") && !Has(i + 1, "NOUN")) return i;
-                if (!Has(i - 1, "PREP") && !Has(i - 1, "CONJ") && !Joined.Contains(At(i - 1)) &&
-                    (SubjectFirst(i, count) || (Verb(i) && !Has(i, "NOUN") &&
-                        (Has(i, "impr") || Has(i, "1per") || Has(i, "2per"))))) return i;
-                if (Comma(i) || Verb(i)) break;
-            }
-            return -1;
-        }
-
         private int PredicateStart(int inner, int verb)
         {
+            // An existing closing comma takes precedence over guesses about
+            // which part a preceding adverb belongs to.
+            for (int j = verb; j > inner; j--)
+                if (Comma(j)) return j;
             int start = verb;
-            while (start > inner + 1 && !Comma(start) && (At(start - 1) == "не" || At(start - 1) == "уже" ||
-                At(start - 1) == "очень" || At(start - 1) == "ещё" || At(start - 1) == "еще")) start--;
+            while (start > inner + 1 && (At(start - 1) == "не" || At(start - 1) == "уже" ||
+                At(start - 1) == "очень" || At(start - 1) == "ещё" || At(start - 1) == "еще" ||
+                At(start - 1) == "теперь" || At(start - 1) == "наконец")) start--;
+            if (start > inner + 1 && (At(start) == "ещё" || At(start) == "еще") &&
+                (At(start - 1) == "всё" || At(start - 1) == "все")) start--;
             if (start > inner + 1 && !Comma(start) && Has(start - 1, "NPRO") && Has(start - 1, "datv") &&
                 !Has(start - 2, "PREP") && words[verb].Forms.Any(f => f.Lemma == "нравиться" ||
                     f.Lemma == "понравиться" || f.Lemma == "запомниться" || f.Lemma == "пригодиться")) start--;
             if (start > inner + 3 && !Comma(start) && At(start - 3) == "до" &&
                 At(start - 2) == "сих" && At(start - 1) == "пор") start -= 3;
             return start;
-        }
-
-        private SentenceReport Relative(int which)
-        {
-            if (At(which) == "который" && (At(which + 1) == "раз" || At(which + 1) == "день" ||
-                At(which + 1) == "год" || At(which + 1) == "час" || At(which + 1) == "месяц")) return null;
-            int open = Has(which - 1, "PREP") ? which - 1 : which;
-            int head = open - 1;
-            if (head < 0 || Has(head, "PRCL") || (open != which && Comma(which)) ||
-                !words[head].Forms.Any(n => n.Has("NOUN") && words[which].Forms.Any(w =>
-                    w.Lemma == "который" && Agrees(n, w)))) return null;
-            int inner = Predicate(which + 1, count);
-            if (inner < 0) return null;
-            int close = -1;
-            if (Predicate(0, head) < 0 && Has(head, "nomn"))
-            {
-                for (int i = inner + 1; i < count; i++)
-                {
-                    if (Marker.IsMatch(At(i)) || At(i) == "или" || At(i) == "но" || At(i) == "а") break;
-                    if (Pair(head, i) && !Has(i - 1, "PREP") && !Has(i, "ADVB") &&
-                        !(words[i - 1].Forms.Any(f => f.Lemma == "быть") && !Verb(i)))
-                    {
-                        close = PredicateStart(inner, i);
-                        break;
-                    }
-                    if (Comma(i) && At(i) != "не") break;
-                }
-            }
-            return Report(open, close, "Главная часть", "Придаточная часть",
-                "Придаточная часть относится к слову «" + words[head].Text + "».");
-        }
-
-        private SentenceReport Parse(out bool statement)
-        {
-            statement = false;
-            int initial = Conjunction(0);
-            if (initial > 0)
-            {
-                int main = MainStart(0, initial);
-                if (main < 0) return null;
-                statement = true;
-                return Report(main, -1, "Придаточная часть", "Главная часть",
-                    "Придаточная часть в начале предложения отделяется запятой.");
-            }
-
-            int and = -1;
-            for (int i = 1; i < count - 1; i++)
-            {
-                if (At(i) == "и") { and = and == -1 ? i : -2; continue; }
-                if (words[i].Forms.Any(f => f.Lemma == "который")) return Relative(i);
-                int length = Conjunction(i);
-                if (length == 0 && !Indirect.Contains(At(i))) continue;
-                if (Joined.Contains(At(i - 1)) || (At(i) == "как" && At(i + 1) == "будто")) return null;
-                int left = Predicate(0, i);
-                if (left < 0) return null;
-                if (At(i) == "пока" && (At(left) == "давай" || At(left) == "давайте")) return null;
-                if (length == 0 && !words[left].Forms.Any(f => Reporting.Contains(f.Lemma)) &&
-                    !(At(i) == "где" && At(i - 1) == "там") &&
-                    !(At(i) == "что" && (At(i - 1) == "то" || At(i - 1) == "всё" || At(i - 1) == "все")))
-                    return null;
-                int right = i + Math.Max(1, length);
-                if (At(right) == "угодно" || At(right) == "попало" ||
-                    Predicate(right, count, At(right - 1) == "чтобы" || At(i) == "прежде") < 0) return null;
-                if (At(i) == "так" && words[left].Forms.Any(f => f.Lemma == "сделать" ||
-                    f.Lemma == "делать" || f.Lemma == "поступить" || f.Lemma == "поступать"))
-                {
-                    if (Has(right, "NPRO") && Has(right, "nomn"))
-                        return Report(i + 1, -1, "Главная часть", "Придаточная часть",
-                            "Слово «так» указывает на способ действия и остаётся в главной части.");
-                    return null;
-                }
-                if (At(i) == "что" && (At(right) == "если" || At(right) == "когда"))
-                {
-                    int main = MainStart(right, 1);
-                    if (main > 0)
-                    {
-                        bool paired = At(main) == "то";
-                        return Report(i, main, "Главная часть", "Придаточная часть",
-                            paired ? "В сочетании «что если … то» запятая ставится перед «то»." :
-                                "Вложенная придаточная часть выделяется с двух сторон.", paired ? -1 : right);
-                    }
-                }
-                return Report(i, -1, "Главная часть", "Придаточная часть",
-                    "Придаточная часть отделяется от главной запятой.");
-            }
-            if (and >= 2 && !text.Contains("?") && (!text.Contains(",") ||
-                (text.IndexOf(',') == Offset(and) && text.LastIndexOf(',') == Offset(and))) &&
-                SubjectFirst(0, and) && SubjectFirst(and + 1, count, true))
-                return Report(and, -1, "Первая часть", "Вторая часть",
-                    "Союз «и» соединяет две части со своими подлежащими и сказуемыми.");
-            return null;
-        }
-
-        private SentenceReport Report(int split, int second, string firstRole, string nextRole, string reason,
-            int nested = -1)
-        {
-            var report = new SentenceReport { Text = text, Note = reason };
-            var result = new StringBuilder(text);
-            if (second > 0 && !Comma(second)) result.Insert(Offset(second), ',');
-            if (nested > 0 && !Comma(nested)) result.Insert(Offset(nested), ',');
-            if (!Comma(split)) result.Insert(Offset(split), ',');
-            if (result.Length != text.Length) report.Suggestion = result.ToString();
-            else report.Note = "Запятые на найденных границах уже стоят. " + reason;
-            int start = words[nested > 0 ? nested : split].Start;
-            int end = second > 0 ? Offset(second) : text.TrimEnd('.', '!', '?', '…').Length;
-            if (second > 0 && At(split) != "что")
-            {
-                string main = text.Substring(0, Offset(split)) + " … " +
-                    text.Substring(words[second].Start).TrimEnd('.', '!', '?', '…');
-                report.Links.Add(new SyntaxLink(firstRole, main,
-                    "Внутри главной части стоит придаточная."));
-                report.Links.Add(new SyntaxLink(nextRole, text.Substring(start, end - start),
-                    "Выделяется запятыми с обеих сторон."));
-                return report;
-            }
-            report.Links.Add(new SyntaxLink(firstRole, text.Substring(0, Offset(split)),
-                "Заканчивается перед словом «" + words[split].Text + "»."));
-            report.Links.Add(new SyntaxLink(nextRole, text.Substring(start, end - start),
-                second > 0 ? "За ней следует продолжение предложения." : "Завершает предложение."));
-            if (second > 0)
-                report.Links.Add(new SyntaxLink("Продолжение", text.Substring(words[second].Start).TrimEnd('.', '!', '?', '…'),
-                    "Эта часть начинается после второй запятой."));
-            return report;
         }
     }
 }

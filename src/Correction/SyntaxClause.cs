@@ -16,7 +16,8 @@ namespace Pravka
             "весна лето осень зима период срок время метр километр шаг путь круг раз");
         private static readonly HashSet<string> Adverbs = Words(
             "сегодня завтра вчера сейчас потом уже скоро часто иногда всегда снова быстро медленно хорошо плохо " +
-            "вместе здесь там исправно стабильно успешно автоматически вовремя недавно правильно обычно ежедневно домой");
+            "вместе здесь там исправно стабильно успешно автоматически вовремя недавно правильно обычно ежедневно домой " +
+            "внимательно регулярно подробно самостоятельно постоянно утром вечером заранее тщательно");
         private static readonly HashSet<string> Auxiliary = Words(
             "быть мочь хотеть любить начать начинать закончить продолжать продолжить перестать должен должный " +
             "решить планировать стараться пытаться собираться уметь научиться");
@@ -81,12 +82,13 @@ namespace Pravka
             return true;
         }
 
-        private bool Adverb()
+        private void AdverbsInSequence()
         {
-            if (End || !Adverbs.Contains(Current.Lower) || !Current.Forms.Any(f => f.Has("ADVB"))) return false;
-            Current.Describe("Обстоятельство", "Уточняет время, место или способ действия.");
-            pos++;
-            return true;
+            while (!End && Adverbs.Contains(Current.Lower) && Current.Forms.Any(f => f.Has("ADVB")))
+            {
+                Current.Describe("Обстоятельство", "Уточняет время, место или способ действия.");
+                pos++;
+            }
         }
 
         private bool Predicate(SyntaxWord head, MorphReading subject, SyntaxWord predicate, MorphReading[] forms)
@@ -112,14 +114,14 @@ namespace Pravka
             return true;
         }
 
-        private bool Place(SyntaxWord predicate, MorphReading[] verbs)
+        private bool Place(SyntaxWord predicate, MorphReading[] verbs, bool afterObject = false)
         {
             if (words.Length - pos < 2 || words.Length - pos > 3) return false;
             var prep = words[pos++];
             SyntaxWord modifier = pos + 2 == words.Length ? words[pos++] : null;
             var head = words[pos++];
             bool movement = verbs.All(f => Motion.Contains(f.Lemma));
-            if (!movement && !verbs.All(f => f.Lemma == "жить" || f.Lemma == "работать" ||
+            if (!movement && !afterObject && !verbs.All(f => f.Lemma == "жить" || f.Lemma == "работать" ||
                 f.Lemma == "учиться" || f.Lemma == "находиться" || f.Lemma == "играть")) return false;
             string expected = movement ? "accs" : "loct";
             var noun = Noun(head, expected);
@@ -137,6 +139,7 @@ namespace Pravka
 
         private bool Complement(SyntaxWord predicate, MorphReading[] forms)
         {
+            AdverbsInSequence();
             if (End) return true;
             if (forms.All(f => f.Lemma == "стать") && Current.Forms.Any(f => f.Has("COMP")))
             {
@@ -151,21 +154,26 @@ namespace Pravka
                 predicate = words[pos++];
                 forms = action;
             }
-            if (End || (Adverb() && End)) return true;
+            AdverbsInSequence();
+            if (End) return true;
             if (At("согласно")) return DativeGroup() && End;
             if (At("в") || At("на")) return Place(predicate, forms);
-            return forms.Any(f => f.Has("tran") && (f.Has("VERB") || f.Has("INFN"))) && DirectObject(predicate);
+            if (!forms.Any(f => f.Has("tran") && (f.Has("VERB") || f.Has("INFN"))) ||
+                !DirectObject(predicate)) return false;
+            AdverbsInSequence();
+            return End || ((At("в") || At("на")) && Place(predicate, forms, true));
         }
 
         private bool DirectObject(SyntaxWord predicate)
         {
-            SyntaxWord modifier = null;
-            if (pos + 2 == words.Length && Current.Forms.Any(f => f.Has("ADJF"))) modifier = words[pos++];
-            if (pos + 1 != words.Length) return false;
+            int first = pos;
+            while (pos + 1 < words.Length && Current.Forms.Any(f => f.Has("ADJF") && f.Has("accs")) &&
+                !Current.Forms.Any(f => f.Has("NOUN") || f.Has("NPRO") || f.Has("VERB"))) pos++;
             var noun = Noun(Current, "accs");
             if (noun == null) return false;
-            if (modifier != null)
+            for (int i = first; i < pos; i++)
             {
+                var modifier = words[i];
                 if (!modifier.Forms.Any(f => f.Has("ADJF") && f.Has("accs") && Agrees(f, noun))) return false;
                 modifier.Describe("Определение", "Относится к слову «" + Current.Text + "».");
             }
@@ -222,7 +230,7 @@ namespace Pravka
                 if (!DativeGroup()) return false;
                 if (End) return true;
             }
-            Adverb();
+            AdverbsInSequence();
             if (End) return false;
             SyntaxWord modifier = null;
             if (pos + 1 < words.Length && Current.Forms.Any(f => f.Has("ADJF") && f.Has("nomn")) &&
@@ -242,7 +250,7 @@ namespace Pravka
             }
             head.Describe("Подлежащее", "Именительный падеж, " +
                 (subject.Has("plur") ? "множественное число." : "единственное число."));
-            Adverb();
+            AdverbsInSequence();
             if (!pronoun && ((Measures.Contains(subject.Lemma) && head.Forms.Any(f => f.Has("accs"))) ||
                 (At("не") && head.Forms.Any(f => f.Has("gent")))))
             {

@@ -255,6 +255,12 @@ namespace Pravka
             if (args.Length != 0 && args[0] == "--switch") return Interactive.SwitchLanguage(false);
             if (args.Length != 0 && args[0] == "--external") return Interactive.SwitchLanguage(true);
             if (args.Length != 0 && args[0] == "--approved") return Interactive.ApprovedEditor("--external");
+            if (args.Length != 0 && args[0] == "--long-native") return Interactive.ApprovedEditor("--long-native-editor");
+            if (args.Length != 0 && args[0] == "--long-native-editor") return Interactive.LongNativeEditor();
+            if (args.Length != 0 && args[0] == "--long-rich") return Interactive.ApprovedEditor("--long-rich-editor");
+            if (args.Length != 0 && args[0] == "--long-rich-editor") return Interactive.LongNativeEditor(true);
+            if (args.Length != 0 && args[0] == "--long-wpf") return Interactive.ApprovedEditor("--long-wpf-editor");
+            if (args.Length != 0 && args[0] == "--long-wpf-editor") return Interactive.LongWpfEditor();
             if (args.Length != 0 && args[0] == "--scope")
                 return Interactive.ApprovedEditor("--fields-editor") | Interactive.ApprovedEditor("--denied-editor");
             if (args.Length != 0 && args[0] == "--fields-editor") return Interactive.Fields(true);
@@ -275,6 +281,9 @@ namespace Pravka
             SentenceAnalysisChecks();
             SyntaxChecks();
             PunctuationChecks();
+            ClauseSequenceChecks();
+            LongPreviewChecks();
+            ExternalSentenceChecks();
             ConjunctionChecks();
             Language();
             Context();
@@ -356,6 +365,8 @@ namespace Pravka
                     "SentenceAnalysis");
                 Render(new SentenceAnalysis(SentenceSyntax.Explain("Книга которую ты дал лежит на столе.", new Settings())),
                     "ClausePunctuation");
+                Render(new SentenceAnalysis(SentenceSyntax.Explain(LongSentence.Replace(",", "") + ".", defaults)),
+                    "LongSentence");
             }
             Console.WriteLine("Checks: " + total + ", failures: " + failures);
             return failures == 0 ? 0 : 1;
