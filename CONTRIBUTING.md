@@ -68,6 +68,27 @@ Full("на самомделе всё хорошо", "На самом деле в
 
 Для проверки взаимодействия двух процессов запустите собранный `Pravka.exe` с настройками по умолчанию, затем выполните `.\obj\Tests.exe --external`. Замену в тестовом поле должна выполнить запущенная программа. По завершении закройте тестируемую копию через меню в трее.
 
+## Как подготовить выпуск для автообновления
+
+1. Обновите `AssemblyVersion` в [Program.cs](src/Program.cs), журнал изменений и ссылки в README. Используйте номер вида `1.5` или `1.5.1` с нулевой четвёртой частью в сборке.
+2. Запустите `.\build.cmd test stage`. Упакуйте только `obj\Pravka.exe` в корень ZIP и добавьте рядом с архивом файл `SHA256SUMS.txt`. Команды для PowerShell берут номер из собранного файла и создают отдельную папку для версии.
+
+```powershell
+$v = [version](Get-Item .\obj\Pravka.exe).VersionInfo.FileVersion
+$number = if ($v.Build -eq 0) { $v.ToString(2) } else { $v.ToString(3) }
+$dir = New-Item -ItemType Directory -Force -Path ".\dist\v$number"
+$name = "Pravka-$number.zip"
+$file = Join-Path $dir.FullName $name
+Compress-Archive -LiteralPath .\obj\Pravka.exe -DestinationPath $file
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  $name" | Set-Content (Join-Path $dir.FullName 'SHA256SUMS.txt') -Encoding ascii
+```
+
+3. Приложите оба файла к одному стабильному релизу `v<номер>` в `Krolikxz/Pravka` и отметьте его последним. Для тега `v1.5` нужны `Pravka-1.5.zip` и `SHA256SUMS.txt`. Ссылка [releases/latest](https://github.com/Krolikxz/Pravka/releases/latest) должна вести на этот тег.
+4. Запустите `.\obj\Tests.exe --github`. Этот дополнительный тест скачивает последний публичный выпуск, проверяет архив и метаданные программы без запуска скачанного файла. Обычная сборка и тесты не требуют сети.
+
+Проверка SHA-256 обнаруживает расхождение с опубликованной суммой. Оба файла загружаются из одного выпуска GitHub. Отдельная цифровая подпись издателя не проверяется.
+
 ## Где искать нужный код
 
 | Файлы | Задача |
@@ -77,6 +98,8 @@ Full("на самомделе всё хорошо", "На самом деле в
 | [Corrector.cs](src/Corrector.cs), [WindowsSpelling.cs](src/WindowsSpelling.cs) | Орфография, регистр, фразы и пунктуация |
 | [LayoutCorrection.cs](src/LayoutCorrection.cs), [InputLanguageSwitch.cs](src/InputLanguageSwitch.cs) | Распознавание слов и смена языка ввода |
 | [Interactive.cs](tests/Interactive.cs) | Интерактивные проверки |
+| [GitHubUpdates.cs](src/GitHubUpdates.cs), [Updates.cs](src/Updates.cs), [UpdateInstaller.cs](src/UpdateInstaller.cs) | Поиск стабильной версии, окно обновления и установка с откатом |
+| [UpdateTests.cs](tests/UpdateTests.cs) | Версии, содержимое архива, контрольные суммы и откат |
 | [MakeIcon.cs](tools/MakeIcon.cs) | Генерация значков для трея |
 
 В описании pull request приведите короткий пример до и после изменения и укажите, какие проверки прошли. Для исправлений интерфейса приложите скриншот с демонстрационным текстом. Не добавляйте в коммит исполняемые файлы, архивы и личные настройки.

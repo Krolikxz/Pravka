@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace Pravka
 {
-    internal static class Tests
+    internal static partial class Tests
     {
         private static int total, failures;
         private static readonly Corrector engine = new Corrector(null);
@@ -489,6 +489,12 @@ namespace Pravka
             if (args.Length != 0 && args[0] == "--external") return Interactive.SwitchLanguage(true);
             if (args.Length != 0 && args[0] == "--uia") return Interactive.Accessibility();
             if (args.Length != 0 && args[0] == "--tray") return Interactive.TrayCycle();
+            if (args.Length != 0 && args[0] == "--github")
+            {
+                try { return CheckGitHub(); }
+                catch (Exception ex) { Console.WriteLine(ex.GetType().Name + ": " + ex.Message); return 1; }
+            }
+            Updates();
             Language();
             Switching();
             LayoutAndCase();
@@ -548,6 +554,9 @@ namespace Pravka
                 preview.Editor.Text = engine.Apply("превет как дела? я думаю что севодня всё будет харашо",
                     defaults, true, true);
                 Render(preview, "Main");
+                var update = new UpdateWindow(logo, true);
+                update.RenderStatus(null, false, false, true, null);
+                Render(update, "Updates");
                 Render(new Exclusions(new Settings()), "Exclusions");
             }
             Console.WriteLine("Checks: " + total + ", failures: " + failures);

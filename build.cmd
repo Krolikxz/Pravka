@@ -9,7 +9,7 @@ if not exist "%fx%\csc.exe" (
 )
 if not exist "obj" mkdir "obj"
 set "flags=/nologo /codepage:65001 /optimize+ /warn:4 /platform:anycpu"
-set "references=/reference:UIAutomationClient.dll /reference:UIAutomationTypes.dll /reference:WindowsBase.dll"
+set "references=/reference:UIAutomationClient.dll /reference:UIAutomationTypes.dll /reference:WindowsBase.dll /reference:System.IO.Compression.dll"
 set "resources=/resource:src\ru.txt,ru.txt /resource:obj\Paused.ico,Paused.ico /win32icon:obj\Pravka.ico /win32manifest:src\app.manifest"
 "%fx%\csc.exe" %flags% /target:exe /out:obj\MakeIcon.exe tools\MakeIcon.cs
 if errorlevel 1 goto failed

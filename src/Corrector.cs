@@ -12,6 +12,7 @@ namespace Pravka
     {
         public bool Spelling = true, Layout = true, Capitals = true, Punctuation = true, DoubleSpace = true, Windows = true;
         public bool SwitchToRussian = true;
+        public bool AutoUpdates = true;
         public string Exceptions = "";
         public string ExcludedApps = "";
 

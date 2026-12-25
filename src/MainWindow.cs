@@ -136,6 +136,7 @@ namespace Pravka
     internal sealed class MainWindow : Form
     {
         internal readonly TextBox Editor;
+        internal readonly SoftButton UpdateButton;
         private readonly SoftButton state, check, copy, sample;
         private readonly Label tip;
         private readonly Settings settings;
@@ -165,7 +166,7 @@ namespace Pravka
             Controls.Add(logo);
             Theme.Label(this, "Правка", 77, 9, 98, 36, 18, Theme.Ink, true);
             Theme.Label(this, "v" + Program.Version, 176, 21, 100, 21, 9.5f, Theme.Muted);
-            Theme.Label(this, "Русский язык  ·  Офлайн", 79, 42, 215, 23, 9.5f, Theme.Muted);
+            Theme.Label(this, "Русский язык  ·  Локально", 79, 42, 215, 23, 9.5f, Theme.Muted);
             state = new SoftButton(this, "", 322, 20, 150, 38, Theme.Pale, Theme.Blue);
             state.Click += delegate { toggle(); };
 
@@ -253,9 +254,9 @@ namespace Pravka
                 save();
             };
             period.CheckedChanged += delegate { settings.DoubleSpace = period.Checked; save(); };
-            hint = hasShortcut ? "Ctrl + Alt + F8   ·   Пауза и продолжение" : "Для паузы нажмите на зелёную кнопку";
-            tip = Theme.Label(this, hint, 21, 601, 452, 30, 9.5f, Theme.Muted);
-            tip.TextAlign = ContentAlignment.MiddleCenter;
+            hint = hasShortcut ? "Ctrl + Alt + F8   ·   Пауза и продолжение" : "Пауза доступна в меню значка";
+            tip = Theme.Label(this, hint, 32, 601, 283, 30, 9.5f, Theme.Muted);
+            UpdateButton = new SoftButton(this, "Обновления", 317, 600, 155, 32, Theme.Pale, Theme.Blue);
             SetPaused(false);
             ResumeLayout(false);
         }
@@ -267,7 +268,7 @@ namespace Pravka
             state.AccessibleName = paused ? "На паузе. Продолжить" : "Автозамена работает. Приостановить";
             state.BackColor = paused ? Theme.Pale : Color.FromArgb(216, 245, 234);
             state.ForeColor = paused ? Theme.Blue : Color.FromArgb(12, 108, 78);
-            tip.Text = paused ? "Автозамена на паузе. Проверка по кнопке доступна." : hint;
+            tip.Text = paused ? "Проверка по кнопке доступна" : hint;
         }
 
         private void CheckText(object sender, EventArgs e)

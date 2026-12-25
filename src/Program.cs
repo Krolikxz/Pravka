@@ -10,13 +10,15 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Правка")]
 [assembly: AssemblyDescription("Автозамена и пунктуация для русского языка")]
 [assembly: AssemblyProduct("Правка")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Pravka
 {
     internal static class Program
     {
-        internal static readonly string Version = typeof(Program).Assembly.GetName().Version.ToString(2);
+        internal static readonly Version Installed = typeof(Program).Assembly.GetName().Version;
+        internal static readonly string Version = Installed.ToString(Installed.Build == 0 ? 2 : 3);
 
         [STAThread]
         private static void Main(string[] args)
@@ -24,13 +26,19 @@ namespace Pravka
             bool first;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Pravka.ShowWindow.1", out first))
             {
+                bool restart = args.Length >= 2 && args[0] == "--updated";
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                if (restart)
+                {
+                    UpdateInstaller.Restart(args[1], signal, Array.IndexOf(args, "--paused") >= 0);
+                    return;
+                }
                 if (!first)
                 {
                     signal.Set();
                     return;
                 }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
                 using (var app = new Tray(signal))
                 {
                     if (Array.IndexOf(args, "--open") >= 0) app.Open();
@@ -65,6 +73,7 @@ namespace Pravka
                         case "windows": settings.Windows = value != "False"; break;
                         case "layout": settings.Layout = value != "False"; break;
                         case "switchToRussian": settings.SwitchToRussian = value != "False"; break;
+                        case "autoUpdates": settings.AutoUpdates = value != "False"; break;
                         case "capitals": settings.Capitals = value != "False"; break;
                         case "punctuation": settings.Punctuation = value != "False"; break;
                         case "doubleSpace": settings.DoubleSpace = value != "False"; break;
@@ -84,7 +93,7 @@ namespace Pravka
             File.WriteAllLines(FileName, new[] {
                 "spelling=" + s.Spelling, "windows=" + s.Windows, "layout=" + s.Layout, "capitals=" + s.Capitals,
                 "switchToRussian=" + s.SwitchToRussian, "punctuation=" + s.Punctuation, "doubleSpace=" + s.DoubleSpace,
-                "words=" + s.Exceptions, "apps=" + s.ExcludedApps
+                "autoUpdates=" + s.AutoUpdates, "words=" + s.Exceptions, "apps=" + s.ExcludedApps
             }, Encoding.UTF8);
         }
 
@@ -106,7 +115,7 @@ namespace Pravka
         }
     }
 
-    internal sealed class Tray : ApplicationContext
+    internal sealed partial class Tray : ApplicationContext
     {
         private sealed class HotkeyWindow : Control
         {
@@ -127,13 +136,14 @@ namespace Pravka
         private readonly LiveCorrection live;
         private readonly ToolStripMenuItem pause, autoStart;
         private readonly RegisteredWaitHandle wait;
-        private readonly bool hasShortcut;
+        private bool hasShortcut;
         private MainWindow window;
         private bool disposed;
 
-        public Tray(EventWaitHandle signal, bool previewOnly = false)
+        public Tray(EventWaitHandle signal, bool previewOnly = false, bool startPaused = false)
         {
             live = new LiveCorrection(settings, previewOnly);
+            if (startPaused) live.Update(settings, true);
             messages.Toggle = Toggle;
             hasShortcut = Native.RegisterHotKey(messages.Handle, 1, 0x4003, (int)Keys.F8);
             var open = new ToolStripMenuItem("Открыть Правку", null, delegate { Open(); });
@@ -148,6 +158,8 @@ namespace Pravka
             menu.Items.Add(open);
             menu.Items.Add(pause);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(updateItem);
+            updateItem.Click += delegate { ShowUpdates(true); };
             menu.Items.Add(autoStart);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Выйти", null, delegate { ExitThread(); });
@@ -158,9 +170,10 @@ namespace Pravka
             };
             tray.ContextMenuStrip = menu;
             tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Open(); };
-            tray.BalloonTipClicked += delegate { Open(); };
+            tray.BalloonTipClicked += delegate { if (available == null) Open(); else ShowUpdates(false); };
             RefreshState();
             tray.Visible = true;
+            if (!previewOnly) ScheduleUpdates();
             wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate
             {
                 try { messages.BeginInvoke(new Action(Open)); }
@@ -176,12 +189,15 @@ namespace Pravka
 
         public void Open()
         {
+            if (updates != null) { updates.Activate(); return; }
             if (window == null || window.IsDisposed)
             {
                 bool dictionary = live.DictionaryAvailable;
                 if (!live.DictionaryChecked)
                     using (var probe = new WindowsSpelling()) dictionary = probe.Available;
                 window = new MainWindow(settings, normal, hasShortcut, dictionary, Toggle, Save);
+                window.UpdateButton.Click += delegate { ShowUpdates(false); };
+                RefreshUpdates();
                 window.FormClosed += delegate { live.Preview = IntPtr.Zero; };
                 window.SetPaused(live.Paused);
                 window.Show();
@@ -203,6 +219,7 @@ namespace Pravka
 
         internal void Toggle()
         {
+            if (installing) return;
             live.Update(settings, !live.Paused);
             RefreshState();
         }
@@ -222,6 +239,8 @@ namespace Pravka
             if (disposing && !disposed)
             {
                 disposed = true;
+                checkTimer.Dispose();
+                if (updates != null) updates.Dispose();
                 wait.Unregister(null);
                 if (hasShortcut && messages.IsHandleCreated) Native.UnregisterHotKey(messages.Handle, 1);
                 live.Dispose();

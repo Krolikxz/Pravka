@@ -1,5 +1,7 @@
 /obj/
 /Pravka.exe
+/Pravka.exe.*.bak
+/Pravka.exe.*.tmp
 /Pravka-*.zip
 /dist/
 /bin/
