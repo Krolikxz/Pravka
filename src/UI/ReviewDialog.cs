@@ -109,6 +109,8 @@ namespace Pravka
         private string Caption(ReviewChange change)
         {
             if (change.Advice != null) return "Заглавная буква в «" + change.Before + "»";
+            if (change.Optional && change.Before.Length > 0 && change.After == "," + change.Before + ",")
+                return "Запятые вокруг «" + change.Before.Trim() + "»";
             string label;
             if (change.Before == "" || change.After == "")
             {
@@ -164,10 +166,11 @@ namespace Pravka
             reason.Text = Caption(edit) + Environment.NewLine + Environment.NewLine +
                 (edit.BlockedBy == null ? edit.Reason : "Слово «" + edit.BlockedBy +
                 "» будет добавлено в исключения после применения. Эта правка пропущена.");
-            exclude.Enabled = edit.ExceptionWord != null;
-            exclude.Text = edit.BlockedBy != null && exclude.Enabled ? "Убрать из исключений" : "В исключения";
-            exclude.AccessibleDescription = exclude.Enabled ? "Слово «" + edit.ExceptionWord + "». Для всех вхождений." :
-                "Добавить можно только отдельное слово.";
+            exclude.Enabled = edit.BlockedBy != null || edit.ExceptionWord != null;
+            exclude.Text = edit.BlockedBy != null ? "Убрать из исключений" : "В исключения";
+            exclude.AccessibleDescription = edit.BlockedBy != null ? "Вернуть проверку слова «" + edit.BlockedBy + "»." :
+                exclude.Enabled ? "Слово «" + edit.ExceptionWord + "». Для всех вхождений." :
+                    "Добавить можно только отдельное слово.";
             int start, length, count = 0;
             string result = review.Result(edit, out start, out length);
             if (preview.Text != result) preview.Text = result;

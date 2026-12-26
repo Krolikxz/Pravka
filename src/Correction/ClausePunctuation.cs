@@ -92,7 +92,7 @@ namespace Pravka
                 ((!Has(i, "NOUN") && !Has(i, "ADJF")) || Has(i, "indc"));
         }
 
-        private static bool Agrees(MorphReading subject, MorphReading verb)
+        internal static bool Agrees(MorphReading subject, MorphReading verb)
         {
             if (subject.Has("plur") != verb.Has("plur")) return false;
             if (verb.Has("1per") || verb.Has("2per") || verb.Has("3per"))

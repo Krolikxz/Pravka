@@ -287,6 +287,7 @@ namespace Pravka
             AmbiguousSubjectChecks();
             CorrectionReviewChecks();
             ReviewHintChecks();
+            PunctuationHintChecks();
             ReviewDialogChecks();
             LongPreviewChecks();
             ExternalSentenceChecks();

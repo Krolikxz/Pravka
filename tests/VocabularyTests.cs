@@ -163,6 +163,24 @@ namespace Pravka
                 Equal(false, converted, "no layout change in " + sample);
                 Typing(sample, sample, options);
             }
+            // A complete quoted argument may span several pasted lines.
+            foreach (string newline in new[] { "\r\n", "\n", "\r" })
+            {
+                foreach (string quotes in new[] { "\"\"", "''", "«»", "“”", "„“" })
+                {
+                    string command = "git commit -m " + quotes[0] + "Заголовок." + newline +
+                        "Превет, проетк. Одеть пальто." + newline + "Коллеги проверьте отчёт." + newline +
+                        "апрв ckjdj." + quotes[1];
+                    string input = command + newline + "Превет.";
+                    string output = command + newline + "Привет.";
+                    Equal(output, engine.Apply(input, options, true, true), "pasted command, then ordinary text");
+                    var review = CorrectionReview.Create(engine, input, defaults);
+                    foreach (var choice in review.Choices) choice.Selected = true;
+                    Equal(output, review.Result(), "no advice in multiline command " + quotes);
+                }
+                string open = "git commit -m \"апрв" + newline;
+                Equal(open + "аппрув", engine.Apply(open + "апрв", options, true, true), "unclosed argument stops at line");
+            }
             foreach (var pair in new[] {
                 new[] { "апрв и \"C:\\мои апрв папки\" апрв", "аппрув и \"C:\\мои апрв папки\" аппрув" },
                 new[] { "открой «C:\\путь с апрв»,апрв", "открой «C:\\путь с апрв»,аппрув" },

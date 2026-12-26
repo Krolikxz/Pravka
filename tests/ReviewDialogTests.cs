@@ -80,6 +80,43 @@ namespace Pravka
                 Equal("Одень шапку.", combined.Result(), "restore automatic capital");
             }
 
+            const string sentence = "Отчёт подготовленный вчера уже отправлен.";
+            var commas = CorrectionReview.Create(engine, sentence, options);
+            using (var form = new ReviewDialog(commas, 10000))
+            {
+                Layout(form);
+                var list = Descendants(form).OfType<CheckedListBox>().Single();
+                var result = Descendants(form).OfType<TextBox>().Single(t => t.AccessibleName.StartsWith("Текст после"));
+                Equal(1, list.Items.Count, "one choice for two commas");
+                Equal(true, list.Items[0].ToString().Contains("Запятые вокруг «подготовленный вчера»"),
+                    "describe the pair of commas");
+                Equal(false, ((Button)form.AcceptButton).Enabled, "no advice initially selected");
+                Equal(sentence, result.Text, "no commas without confirmation");
+                list.SetItemChecked(0, true);
+                Equal(", подготовленный вчера,", result.SelectedText, "highlight both commas");
+                Equal("Отчёт, подготовленный вчера, уже отправлен.", result.Text, "paired punctuation preview");
+                Equal(true, ((Button)form.AcceptButton).Enabled, "advice accepted explicitly");
+                ReviewClick(form, "Как в «Исправить»");
+                Equal(sentence, result.Text, "reset removes both commas");
+            }
+
+            var dependent = CorrectionReview.Create(engine, "коллеги проверьте отчёт.", options);
+            using (var form = new ReviewDialog(dependent, 10000))
+            {
+                Layout(form);
+                var list = Descendants(form).OfType<CheckedListBox>().Single();
+                list.SelectedIndex = 1;
+                list.SetItemChecked(1, true);
+                list.SelectedIndex = 0;
+                ReviewClick(form, "В исключения");
+                Equal("коллеги", dependent.Exceptions, "exclude address");
+                Equal(0, list.CheckedItems.Count, "also disable its punctuation");
+                list.SelectedIndex = 1;
+                ReviewClick(form, "Убрать из исключений");
+                Equal("", dependent.Exceptions, "remove the actual blocking word via its comma");
+                Equal("Коллеги, проверьте отчёт.", dependent.Result(), "restore the original choices");
+            }
+
             var tooLong = CorrectionReview.Create(engine, "Превет", options);
             using (var form = new ReviewDialog(tooLong, 6))
             {

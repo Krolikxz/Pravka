@@ -69,7 +69,7 @@ namespace Pravka
         private static readonly Regex BeforeQuestionWord = new Regex(
             @"\b(?:знаю|знаешь|знаете|думаешь|скажи(?:те)?|подскажи(?:те)?|расскажи(?:те)?|напиши(?:те)?|сообщи(?:те)?|спросил[аи]?|помню|понимаю|объясни(?:те)?|интересно|посмотри(?:те)?|увидел[аи]?|узнаю|хочу узнать)$", Insensitive);
         private static readonly Regex BeforePlease = new Regex(
-            @"\b(?:скажи|напиши|подскажи|пришли|помоги|сделай|проверь|ответь|дайте|дай|скажите|подскажите|помогите|покажи|пришлите|объясни|позвони|передай|посмотри|извини|прости)$", Insensitive);
+            @"\b(?:скажи|напиши|подскажи|пришли|помоги|сделай|проверь|ответь|дай|покажи|объясни|позвони|передай|посмотри|извини|прости)(?:те)?$", Insensitive);
         private static readonly Regex Intro = new Regex(
             @"(?:^|[.!?\r\n]\s*)(?:конечно(?: же)?|к сожалению|к счастью|во-первых|во-вторых|кстати|например|по-моему|пожалуйста)$", Insensitive);
         private static readonly Regex LastSentence = new Regex(@"[^.?!…\r\n]*$");
@@ -180,7 +180,7 @@ namespace Pravka
             return Char.ToUpperInvariant(word[0]) + word.Substring(1);
         }
 
-        private static bool StartsSentence(string context, string word)
+        internal static bool StartsSentence(string context, string word)
         {
             Match boundary = Capital.Match(context);
             if (!boundary.Success) return false;

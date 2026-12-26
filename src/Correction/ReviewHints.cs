@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Pravka
@@ -69,7 +70,7 @@ namespace Pravka
             return Char.IsUpper(original[0]) ? Char.ToUpperInvariant(replacement[0]) + replacement.Substring(1) : replacement;
         }
 
-        private static bool Allowed(string text, Settings settings)
+        internal static bool Allowed(string text, Settings settings)
         {
             foreach (Match m in Word.Matches(text))
             {
@@ -130,18 +131,26 @@ namespace Pravka
                 reason = "В значении «тайком» пишут «втайне». Раздельно пишут, например, «держать в тайне».";
             }
             if (!Allowed(after, settings)) return null;
-            return new ReviewChange(edit.Index, edit.Value, after, category, reason, true);
+            return new ReviewChange(edit.Index, edit.Value, after, category, reason, true, context: phrase.Value);
         }
 
         internal static IEnumerable<ReviewChange> Find(string text, Settings settings)
         {
-            if (!settings.Spelling || String.IsNullOrEmpty(text)) yield break;
-            TextProtection protection = null;
+            if (String.IsNullOrEmpty(text) || (!settings.Spelling && !settings.Punctuation))
+                return Enumerable.Empty<ReviewChange>();
+            var protection = new TextProtection(text);
+            var words = Wording(text, settings, protection);
+            return settings.Punctuation ? words.Concat(PunctuationHints.Find(text, settings, protection))
+                .OrderBy(h => h.Start) : words;
+        }
+
+        private static IEnumerable<ReviewChange> Wording(string text, Settings settings, TextProtection protection)
+        {
+            if (!settings.Spelling) yield break;
             foreach (Match phrase in Phrase.Matches(text))
             {
                 int end = phrase.Index + phrase.Length, i = phrase.Index;
                 if (QuotedExample(text, i, end)) continue;
-                if (protection == null) protection = new TextProtection(text);
                 while (i < end && !protection.At(i)) i++;
                 if (i < end || !Allowed(phrase.Value, settings)) continue;
                 var suggestion = Suggest(phrase, settings);

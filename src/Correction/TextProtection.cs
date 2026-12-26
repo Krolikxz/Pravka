@@ -84,14 +84,20 @@ namespace Pravka
             return open == '«' ? '»' : open == '“' ? '”' : open == '„' ? '“' : open;
         }
 
-        // Stop an unfinished quote at the line boundary while typing.
-        private static int QuoteEnd(string text, int start)
+        // A pasted command can have a complete multiline argument. Without
+        // its closing quote only the current line is known to be protected.
+        private static int QuoteEnd(string text, int start, bool command = false)
         {
             char close = ClosingQuote(text[start]);
-            int i = start + 1;
-            while (i < text.Length && text[i] != '\r' && text[i] != '\n')
-                if (text[i++] == close) break;
-            return i;
+            int boundary = text.Length;
+            for (int i = start + 1; i < text.Length; i++)
+            {
+                if (text[i] == close) return i + 1;
+                if (text[i] != '\r' && text[i] != '\n') continue;
+                if (!command) return i;
+                if (boundary == text.Length) boundary = i;
+            }
+            return boundary;
         }
 
         private static int CommandEnd(string text, int i, out char quote)
@@ -102,7 +108,7 @@ namespace Pravka
                 char c = text[i];
                 if (c == '"' || c == '\'' || c == '«' || c == '“' || c == '„')
                 {
-                    int next = QuoteEnd(text, i);
+                    int next = QuoteEnd(text, i, true);
                     if (next == text.Length && (next == i + 1 || text[next - 1] != ClosingQuote(c))) quote = c;
                     i = next - 1;
                 }

@@ -9,7 +9,7 @@ namespace Pravka
     {
         private static readonly Regex SingleWord = new Regex(@"\A(?:[а-яёА-ЯЁ]{2,40}|[a-zA-Z]{2,40})\z");
         internal readonly int Start;
-        internal readonly string Before, After, Category, Reason, ExceptionWord;
+        internal readonly string Before, After, Category, Reason, ExceptionWord, Context;
         internal readonly bool Optional;
         internal readonly ReviewChange Advice;
         internal bool Selected;
@@ -18,13 +18,14 @@ namespace Pravka
         internal int End { get { return Start + Before.Length; } }
 
         internal ReviewChange(int start, string before, string after, string category, string reason, bool optional,
-            ReviewChange advice = null)
+            ReviewChange advice = null, string context = null)
         {
             Start = start;
             Before = before;
             After = after;
             Category = category;
             Reason = reason;
+            Context = context ?? before;
             Optional = optional;
             Advice = advice;
             Selected = !optional;
@@ -73,6 +74,15 @@ namespace Pravka
             {
                 while (next < automatic.Count && automatic[next].End <= hint.Start)
                     merged.Add(automatic[next++]);
+                // Insertions at the same offset do not overlap as ranges.
+                // An automatic comma already there wins over the entire hint.
+                if (hint.After.Length != 0 && hint.After[0] == ',')
+                {
+                    if (merged.Count > 0 && merged[merged.Count - 1].End == hint.Start &&
+                        merged[merged.Count - 1].After.EndsWith(",", StringComparison.Ordinal)) continue;
+                    if (next < automatic.Count && automatic[next].Start == hint.End &&
+                        automatic[next].After.StartsWith(",", StringComparison.Ordinal)) continue;
+                }
                 if (next < automatic.Count && automatic[next].Start < hint.End)
                 {
                     // «одеть пальто» can become «Одеть» or «надеть» or «Надеть».
@@ -101,7 +111,9 @@ namespace Pravka
         // them, and removing one restores the user's earlier checkbox choices.
         internal bool ToggleException(ReviewChange edit)
         {
-            string word = edit.ExceptionWord;
+            // A hint may be suppressed by a different word in its context.
+            // The "remove" action must undo that exact pending exclusion.
+            string word = edit.BlockedBy ?? edit.ExceptionWord;
             if (word == null || Array.IndexOf(Choices, edit) < 0) return false;
             if (!pending.Remove(word))
             {
@@ -117,7 +129,9 @@ namespace Pravka
             {
                 item.BlockedBy = null;
                 if (pending.Count == 0) continue;
-                foreach (Match token in Words.Matches(item.Before))
+                // A comma alone contains no words. Respect exclusions staged
+                // for any of the words on which the suggestion depends.
+                foreach (Match token in Words.Matches(item.Context))
                     if (blocked.Contains(token.Value))
                     {
                         item.BlockedBy = token.Value.ToLowerInvariant();
