@@ -91,13 +91,33 @@ namespace Pravka
             return At(i) == "и" || At(i) == "или" || At(i) == "либо";
         }
 
+        // «Открыто» can be an adverb («он открыто говорил») or a short
+        // participle («что окно открыто»). Require a separate, agreeing
+        // subject inside the complement. «Что» itself can be a pronoun.
+        private bool ReportedParticiple(int i)
+        {
+            int left = i - 1;
+            while (i - left <= 2 && !Comma(left + 1) &&
+                (At(left) == "не" || At(left) == "уже" || At(left) == "ещё" || At(left) == "еще")) left--;
+            if (At(left) == "всё" && (At(left + 1) == "ещё" || At(left + 1) == "еще") &&
+                At(left - 1) != "что" && !Comma(left + 1)) left--;
+            if (Comma(left + 1)) return false;
+            if (At(left) == "что")
+                return !Comma(i + 1) && Has(i + 1, "NOUN") && Pair(i + 1, i);
+            if (Comma(left) || (Has(i, "neut") && !Has(left, "neut")) || !Pair(left, i)) return false;
+            if (At(left - 1) == "что") return true;
+            return At(left - 2) == "что" && !Comma(left - 1) && words[left - 1].Forms.Any(
+                f => f.Has("ADJF") && f.Has("nomn") && NounAgrees(left, f, true));
+        }
+
         private bool IsPredicate(int i, bool infinitive)
         {
-            return Verb(i) || (infinitive && Has(i, "INFN")) || Has(i, "PRED") ||
+            if (Verb(i) || (infinitive && Has(i, "INFN")) || Has(i, "PRED") ||
                 Predicatives.Contains(At(i)) || (At(i) == "рядом" && Has(i - 1, "NPRO")) ||
-                (At(i) == "есть" && Has(i + 1, "nomn")) ||
-                ((Has(i, "ADJS") || Has(i, "PRTS")) && !Has(i, "ADVB") &&
-                    (Pair(i - 1, i) || Pair(i + 1, i)));
+                (At(i) == "есть" && Has(i + 1, "nomn"))) return true;
+            if (!Has(i, "PRTS") && !Has(i, "ADJS")) return false;
+            if (!Has(i, "ADVB") && (Pair(i - 1, i) || Pair(i + 1, i))) return true;
+            return Has(i, "PRTS") && ReportedParticiple(i);
         }
 
         private bool HasClause(int from, bool infinitive)
@@ -238,6 +258,37 @@ namespace Pravka
                     "Придаточную часть вводит «" + connector + "»." }, (!joined && !nested) || closesInner);
             if (nominal) predicate = right;
             return true;
+        }
+
+        // A final complement in «Я знаю, что программа работает» is a
+        // continuous clause. Reuse its original tokens and offsets. Never
+        // parse an arbitrary substring following the word «что».
+        private void ReportedAgreement(SentenceReport report, Settings settings)
+        {
+            int size = count - start - 1;
+            if (parts.Count != 2 || parts[0].Role != Main || current.Role != Dependent ||
+                current.Marker != "что" || At(start) != "что" || commas.Count != 1 || !commas.Contains(start) ||
+                size < 2 || size > 6 || predicate < start + 2 || !Verb(predicate)) return;
+            if (!Predicatives.Contains(At(start - 1)) && (!Verb(start - 1) ||
+                !words[start - 1].Forms.Any(f => f.Has("indc") && Reporting.Contains(f.Lemma)))) return;
+            for (int i = 1; i < count; i++)
+            {
+                if (i != start && Comma(i)) return;
+                if (i > start && (words[i].Start != Offset(i) + 1 || words[i].Forms.Length == 0 ||
+                    Has(i, "INFN") || Has(i, "CONJ") || Has(i, "PREP") || At(i) == "что")) return;
+            }
+            var verb = words[predicate];
+            var clause = new SyntaxClause(words.Skip(start + 1).ToArray());
+            if (!clause.Parse(true) || clause.Reasons.Count != 1 || verb.Replacement == null) return;
+            string replacement = SentenceSyntax.ResolveForm(verb, settings, clause.Reasons);
+            if (replacement == null || replacement == verb.Text) return;
+            // The one possible comma is before this verb. Save the original
+            // punctuation proposal for the short-edit fallback during typing.
+            report.PunctuationOnly = report.Suggestion;
+            string source = report.Suggestion ?? text;
+            int offset = verb.Start + source.Length - text.Length;
+            report.Suggestion = source.Remove(offset, verb.Text.Length).Insert(offset, replacement);
+            report.Note = String.Join(" ", clause.Reasons);
         }
 
         private SentenceReport Parse(out bool statement)

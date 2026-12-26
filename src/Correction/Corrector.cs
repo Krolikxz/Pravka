@@ -19,9 +19,40 @@ namespace Pravka
         private static readonly HashSet<string> PhraseStarts = IndexPhraseStarts();
         private const RegexOptions Insensitive = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         // A word in an identifier, a URL, a handle or a compound isn't a replacement target.
-        private static readonly Regex Word = new Regex(
-            @"(?<![\p{L}\p{M}\d_@#$/\\\-])[а-яёА-ЯЁ]+(?![\p{L}\p{M}\d_@#/\\\-])");
+        private const string WordStart = @"(?<![\p{L}\p{M}\d_@#$/\\\-])";
+        private const string WordEnd = @"(?![\p{L}\p{M}\d_@#/\\\-])";
+        private const string RussianWord = @"[а-яёА-ЯЁ]+";
+        private static readonly Regex Word = new Regex(WordStart + RussianWord + WordEnd);
+        private static readonly Regex EmphasizedWord = new Regex(Word.ToString() + Emphasis("_") + Emphasis("__"));
+
+        // Only allow an underscore as a boundary if the same delimiter also
+        // bounds the other end of the phrase. Never split snake_case. Look
+        // through a short run of prose, not across lines or other delimiters.
+        private static string Emphasis(string marker)
+        {
+            string start = WordStart + marker, end = marker + WordEnd;
+            const string prose = @"[\p{L}\p{M}\d ,;:!?…«»—–.\u00a0-]{0,255}";
+            const string separator = @"[ ,;:!?….\u00a0]";
+            return "|(?<=" + start + ")" + RussianWord + "(?=(?:" + separator + prose + @"(?<!\s))?" + end + ")" +
+                "|(?<=" + separator + ")(?=" + RussianWord + end + ")(?<=" + start + @"\p{L}" + prose +
+                separator + ")" + RussianWord;
+        }
         private static readonly Regex Capital = new Regex(@"(?:^|[\r\n]|[.?!…][ \u00a0]+)[ \t\u00a0«„“""(]*$");
+        private static readonly Regex Abbreviation = new Regex(
+            @"\b(?:см|ср|напр|рис|табл|стр|разд|пп|подп|гл|им|ул|пер|просп|кв|др|т\.[ \u00a0]*[чекндп])$", Insensitive);
+        private static readonly Regex Initials = new Regex(@"\b[А-ЯЁ]\.[ \u00a0]*[А-ЯЁ]$");
+        private static readonly Regex NameAndInitial = new Regex(@"\b[А-ЯЁ][а-яё]{2,}[ \u00a0][А-ЯЁ]$");
+        private static readonly Regex LetterLabel = new Regex(
+            @"\b(?:букв[ауыое]|литер[ауыое]|групп[ауыое]|класс|пункт|вариант|план|точк[аиуе]|витамин|категори[яию])$", Insensitive);
+        private static readonly Regex UpperLetterLabel = new Regex(
+            @"\b(?:от|до|есть|столб(?:ец|ц(?:[аеу]|ом))|марк[аиуе]|строк[аиуе]|приложени[еяию]|" +
+            @"(?:класс|пункт|вариант|план|ответ|проект|этап|раздел|блок|тип|сектор|код|город|ряд|объект|корпус)(?:[аеу]|ом)?)$", Insensitive);
+        private const string NoModifier = @"(?:одно|сво[её]|маленькое|небольшое|большое|важное|серь[её]зное|существенное)";
+        private static readonly Regex NominalNo = new Regex(
+            @"(?:^|[.?!…:][ \u00a0]+)(?:есть|" + NoModifier + @")$|\b(?:никаких|без(?:[ \u00a0]всяких)?|ни[ \u00a0]одного|" +
+            @"(?:тут|здесь|но|у[ \u00a0](?:меня|тебя|него|не[её]|нас|вас|них))[ \u00a0]есть|" +
+            @"(?:есть|было|будет|нашлось|осталось|возникло|появилось|ещ[её]|только|одно|тут|здесь|нас|меня|них|и)(?:[ \u00a0]" +
+            NoModifier + @"){1,2})$", Insensitive);
         private static readonly Regex Question = new Regex(
             @"^(?:(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|(?:под)?скажи(?:те)?(?:, пожалуйста)?)[,!: ]+)?" +
             @"(?:(?:а |ну )?(?:как|когда|где|почему|зачем|кто|что|сколько|куда|откуда|какой|какая|какие|какое|чей|чья|знаешь|сможешь|можешь|можете|можно ли|есть ли|неужели)\s+\S.*" +
@@ -34,11 +65,11 @@ namespace Pravka
         // «Сказал что попало» and «скажи что угодно» have no subordinate
         // clause. Wait one more word for verbs that can take such an object.
         private static readonly Regex WaitAfterChto = new Regex(
-            @"\b(?:скажи(?:те)?|сказал[аи]?|говор(?:ю|ит|ил[аи]?)|написал[аи]?|знаю|вижу|видел[аи]?)$", Insensitive);
+            @"\b(?:скажи(?:те)?|сказал[аи]?|говор(?:ю|ит|ил[аи]?)|написал[аи]?|знаю|вижу|видел[аи]?|понял[аи]?)$", Insensitive);
         private static readonly Regex BeforeQuestionWord = new Regex(
             @"\b(?:знаю|знаешь|знаете|думаешь|скажи(?:те)?|подскажи(?:те)?|расскажи(?:те)?|напиши(?:те)?|сообщи(?:те)?|спросил[аи]?|помню|понимаю|объясни(?:те)?|интересно|посмотри(?:те)?|увидел[аи]?|узнаю|хочу узнать)$", Insensitive);
         private static readonly Regex BeforePlease = new Regex(
-            @"\b(?:скажи|напиши|подскажи|пришли|помоги|сделай|проверь|ответь|дайте|дай|скажите|подскажите|помогите|покажи|пришлите|объясни|позвони|передай|посмотри|извини|прости)$", Insensitive);
+            @"\b(?:скажи|напиши|подскажи|пришли|помоги|сделай|проверь|ответь|дай|покажи|объясни|позвони|передай|посмотри|извини|прости)(?:те)?$", Insensitive);
         private static readonly Regex Intro = new Regex(
             @"(?:^|[.!?\r\n]\s*)(?:конечно(?: же)?|к сожалению|к счастью|во-первых|во-вторых|кстати|например|по-моему|пожалуйста)$", Insensitive);
         private static readonly Regex LastSentence = new Regex(@"[^.?!…\r\n]*$");
@@ -144,12 +175,28 @@ namespace Pravka
             return Char.IsUpper(original[0]) ? UpperFirst(fixedWord) : fixedWord;
         }
 
-        private static string UpperFirst(string word)
+        internal static string UpperFirst(string word)
         {
             return Char.ToUpperInvariant(word[0]) + word.Substring(1);
         }
 
-        private static bool Comma(string left, string word)
+        internal static bool StartsSentence(string context, string word)
+        {
+            Match boundary = Capital.Match(context);
+            if (!boundary.Success) return false;
+            if (boundary.Index == 0 || context[boundary.Index] != '.') return true;
+            string left = context.Substring(0, boundary.Index);
+            // A dot inside «т. ч.» or after «см.» need not end a sentence.
+            if (word.Length == 1 && "чекндп".Contains(word) && Regex.IsMatch(left, @"\bт$", Insensitive)) return false;
+            if (Regex.IsMatch(left, @"\b[гдпс]$")) return false;
+            if (Abbreviation.IsMatch(left)) return Regex.IsMatch(left, @"\d[ \u00a0]*см$", Insensitive);
+            if (Initials.IsMatch(left)) return false;
+            if (!NameAndInitial.IsMatch(left)) return true;
+            string name = left.Substring(0, left.Length - 2);
+            return LetterLabel.IsMatch(name) || UpperLetterLabel.IsMatch(name);
+        }
+
+        private static bool Comma(string left, string word, bool letterA)
         {
             if (left.Length == 0 || !RussianEnd.IsMatch(left)) return false;
             if (Greeting.IsMatch(left) && word != "и" && word != "от" && word != "из" && word != "всем") return true;
@@ -167,8 +214,9 @@ namespace Pravka
                 return BeforeQuestionWord.IsMatch(left);
             // Do not insert a comma before the next word disambiguates "за то, что".
             if (word == "зато") return !Regex.IsMatch(left, @"\b(?:спасибо|благодарю|благодарим)$", Insensitive);
-            if (word == "но" || word == "однако") return true;
-            if (word == "а") return !Regex.IsMatch(left, @"\b(?:буква|букву|литера|группа|класс|пункт|вариант|план|точка|точки|точку|витамин|категория)$", Insensitive);
+            if (word == "но") return !NominalNo.IsMatch(left);
+            if (word == "однако") return true;
+            if (word == "а") return !letterA && !LetterLabel.IsMatch(left);
             if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а|но|то|того|тем|что|или)$", Insensitive);
             if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь|лишь|что|чтобы|как|случае|разве|ну|или|либо|когда|хотя|ни)$", Insensitive);
             // Wait for the rest of «хотя бы», «в который раз» and relative clauses.
@@ -312,12 +360,27 @@ namespace Pravka
             return best;
         }
 
-        private static string AddComma(string prefix, string word, Settings settings)
+        private static string AddComma(string prefix, string original, Settings settings, bool initial)
         {
             if (prefix.Length == 0) return prefix;
             char space = prefix[prefix.Length - 1];
             if (space != ' ' && space != '\u00a0') return prefix;
             string left = prefix.Substring(0, prefix.Length - 1);
+            string word = original.ToLowerInvariant();
+            // In capitals «СТОЛБЕЦ А» can be a label or the beginning of «СТОЛБЕЦ А ЗАТЕМ».
+            if (left.Length > 2 && Space(left[left.Length - 2]) &&
+                left.EndsWith("а", StringComparison.OrdinalIgnoreCase) && !settings.ProtectedWord("а") &&
+                Regex.IsMatch(word, @"^(?:затем|потом|также|именно|я|ты|он|она|мы|вы|они)$"))
+            {
+                string previous = left.Substring(0, left.Length - 2);
+                bool upper = left.EndsWith("А", StringComparison.Ordinal);
+                if (!upper || (Char.IsUpper(previous[previous.Length - 1]) && previous.IndexOf(' ') >= 0))
+                {
+                    Match label = LetterLabel.Match(previous);
+                    if (!label.Success && upper) label = UpperLetterLabel.Match(previous);
+                    if (label.Success && !settings.ProtectedWord(label.Value)) return prefix.Insert(left.Length - 2, ",");
+                }
+            }
             // A following word distinguishes a question from «как раз»,
             // «как минимум» or a comparison without a subordinate clause.
             if (left.Length > 4 && left.EndsWith("как", StringComparison.OrdinalIgnoreCase) &&
@@ -355,7 +418,7 @@ namespace Pravka
                     return prefix.Insert(position, ",");
             }
             if (word == "потому что" && RussianEnd.IsMatch(left)) return left + "," + space;
-            if (Comma(left, word)) return left + "," + space;
+            if (Comma(left, word, original == "А" && (initial || UpperLetterLabel.IsMatch(left)))) return left + "," + space;
             return prefix;
         }
 
@@ -380,24 +443,45 @@ namespace Pravka
         public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted,
             bool allowLong = false)
         {
+            return Run(text, settings, whole, startsAtBeginning, out converted, allowLong, null);
+        }
+
+        internal string ForReview(string text, Settings settings, ReviewTrace trace)
+        {
+            bool converted;
+            return Run(text, settings, true, true, out converted, false, trace);
+        }
+
+        private string Run(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted,
+            bool allowLong, ReviewTrace trace)
+        {
             converted = false;
             if (String.IsNullOrEmpty(text)) return text;
+            string originalText = text;
             var protection = new TextProtection(text);
             if (settings.Layout)
             {
                 string mapped = Layout.Apply(text, settings, dictionary, whole, startsAtBeginning, protection);
                 converted = mapped != text;
+                if (converted && trace != null) trace.Layout(text, mapped);
                 text = mapped;
             }
             // Resolve explicit pairs before looking for a phrase, so the button
             // and typing see the same neighbours. A live pass must never revisit
             // an earlier word, which the user might have just restored.
             bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
+            Regex words = text.IndexOf('_') < 0 ? Word : EmphasizedWord;
             if (personal)
             {
-                string mapped = Word.Replace(text, m => (!startsAtBeginning && m.Index == 0) ||
-                    (!whole && !AtCaret(text, m.Index + m.Length)) || protection.At(m.Index)
-                    ? m.Value : PersonalWord(m.Value, settings));
+                string mapped = words.Replace(text, m =>
+                {
+                    if ((!startsAtBeginning && m.Index == 0) || (!whole && !AtCaret(text, m.Index + m.Length)) ||
+                        protection.At(m.Index)) return m.Value;
+                    string value = PersonalWord(m.Value, settings);
+                    if (trace != null)
+                        trace.Replace(m.Index + trace.Length - text.Length, m.Value, value, ReviewTrace.Rule.Personal);
+                    return value;
+                });
                 if (mapped != text)
                 {
                     text = mapped;
@@ -407,7 +491,7 @@ namespace Pravka
             var output = new StringBuilder(text.Length + 8);
             int consumed = 0;
             bool processedLast = false;
-            var matches = Word.Matches(text);
+            var matches = words.Matches(text);
             for (int i = whole ? 0 : Math.Max(0, matches.Count - MaxFragments); i < matches.Count; i++)
             {
                 Match m = matches[i];
@@ -437,25 +521,52 @@ namespace Pravka
                 string context = truncated ? "~" + before : before;
                 if (settings.Punctuation)
                 {
-                    if (Regex.IsMatch(context, @"[а-яёА-ЯЁ][,!?:;]$")) context += " ";
+                    if (Regex.IsMatch(context, @"[а-яёА-ЯЁ](?:[,:;…]|[!?]{1,3}|\.{3})$")) context += " ";
                     if (!protect && (i == 0 || !settings.ProtectedWord(matches[i - 1].Value)))
-                        context = AddComma(context, word.ToLowerInvariant(), settings);
+                        context = AddComma(context, word, settings, end < text.Length && text[end] == '.');
                     output.Length = offset;
-                    output.Append(truncated ? context.Substring(1) : context);
+                    string updated = truncated ? context.Substring(1) : context;
+                    if (trace != null) trace.Replace(offset, before, updated, ReviewTrace.Rule.Punctuation);
+                    output.Append(updated);
                 }
-                if (!protect && settings.Capitals && Capital.IsMatch(context)) word = UpperFirst(word);
+                if (!protect && settings.Capitals && StartsSentence(context, word)) word = UpperFirst(word);
+                if (trace != null && (phrase != null || word != m.Value))
+                {
+                    string source = text.Substring(m.Index, end - m.Index);
+                    var rule = String.Equals(source, word, StringComparison.OrdinalIgnoreCase) ? ReviewTrace.Rule.Capital :
+                        phrase != null ? ReviewTrace.Rule.Context :
+                        personal && settings.Replacements.IsTarget(word.ToLowerInvariant()) ? ReviewTrace.Rule.Personal :
+                        ReviewTrace.Rule.Spelling;
+                    trace.Replace(output.Length, source, word, rule);
+                }
                 output.Append(word);
             }
             output.Append(text, consumed, text.Length - consumed);
             string result = output.ToString();
-            bool finish = settings.Punctuation && processedLast;
+            bool finish = settings.Punctuation && processedLast && !protection.KeepEnding;
             if (finish)
-                result = SpaceBeforeMark.Replace(result, "$1$2");
+            {
+                string spaced = SpaceBeforeMark.Replace(result, "$1$2");
+                if (trace != null) trace.Replace(0, result, spaced, ReviewTrace.Rule.Punctuation);
+                result = spaced;
+            }
             bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
             bool statement = false;
             if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))
-                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement, allowLong);
-            return finish && (whole || doubleSpace) ? Finish(result, doubleSpace, statement) : result;
+            {
+                string local = result;
+                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement,
+                    allowLong, trace);
+                // A shortened word can make a distant comma appear to fit
+                // the edit limit. Verify against the original caret snapshot.
+                if (!whole && originalText != local && local != result &&
+                    (allowLong ? Edit.SentenceDifference(originalText, result) : Edit.Difference(originalText, result)) == null &&
+                    Edit.Difference(originalText, local) != null) result = local;
+            }
+            if (!finish || (!whole && !doubleSpace)) return result;
+            string final = Finish(result, doubleSpace, statement);
+            if (trace != null) trace.Replace(0, result, final, ReviewTrace.Rule.Punctuation);
+            return final;
         }
     }
 }

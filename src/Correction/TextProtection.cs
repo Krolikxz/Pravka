@@ -28,50 +28,99 @@ namespace Pravka
             @"[""'«“„](?:[A-Za-z]:[\\/]|\\\\|~?/|\.{1,2}[\\/]|%[\w()]+%[\\/])");
         private static readonly Regex QuotedMailbox = new Regex(
             @"(?<!\\)""(?:[^""\\\r\n]|\\[^\r\n])*""@[\w.-]+");
-        // A single unclosed backtick protects the rest of the line while typing.
-        // A fenced block can extend across lines in a pasted document.
-        private static readonly Regex Code = new Regex(@"```[\s\S]*?(?:```|\z)|`[^`\r\n]*`?");
         private readonly bool[] skip;
+        internal readonly bool KeepEnding;
+        // A canonical opening delimiter for a protection-only scan at the
+        // next boundary. Contains no words, names or paths from the document.
+        internal readonly string Continuation;
 
         internal TextProtection(string text)
         {
             Match command = Command.Match(text);
-            if (!command.Success && text.IndexOfAny(Markers) < 0) return;
+            bool markdown = MarkdownProtection.Possible(text);
+            if (!markdown && !command.Success && text.IndexOfAny(Markers) < 0) return;
             skip = new bool[text.Length];
-            if (text.IndexOf('`') >= 0)
-                foreach (Match code in Code.Matches(text)) Mark(code);
+            if (markdown) KeepEnding = MarkdownProtection.Scan(text, skip, out Continuation);
             if (text.IndexOf('@') >= 0)
                 foreach (Match mailbox in QuotedMailbox.Matches(text)) Mark(mailbox);
             foreach (Match path in PathStart.Matches(text))
-                if (!At(path.Index)) Mark(path.Index, QuoteEnd(text, path.Index));
+            {
+                if (At(path.Index)) continue;
+                int end = QuoteEnd(text, path.Index);
+                Mark(path.Index, end);
+                char open = text[path.Index];
+                if (end == text.Length && text[end - 1] != ClosingQuote(open))
+                    Continuation = open + @"C:\x ";
+            }
             for (; command.Success; command = command.NextMatch())
-                if (!At(command.Index)) Mark(command.Index, CommandEnd(text, command.Index + command.Length));
+            {
+                if (At(command.Index)) continue;
+                char quote;
+                int end = CommandEnd(text, command.Index + command.Length, out quote);
+                Mark(command.Index, end);
+                // A command outside markup owns its quoted argument, even
+                // when the argument itself contains an opening Markdown tag.
+                if (end == text.Length && (Continuation == null || quote != '\0'))
+                {
+                    // Reuse CommandEnd on the next suffix, including an open
+                    // quoted argument. A pending stop needs its following space.
+                    char last = text[end - 1];
+                    string pending = ".!?…,—–".IndexOf(last) >= 0 ? last.ToString() : " ";
+                    if (end > 1 && text[end - 2] == ',' && Edit.Space(last)) pending = ", ";
+                    Continuation = "git status " + (quote == '\0' ? "" : quote.ToString()) + "x" + pending;
+                }
+            }
             foreach (Match token in Token.Matches(text))
             {
                 // A closing quote may be immediately followed by prose.
                 int start = token.Index, end = start + token.Length;
                 while (start < end && skip[start]) start++;
-                if (start < end && Technical.Match(text, start, end - start).Success) Mark(start, end);
+                if (start == end) continue;
+                // A slash in </span> or a URL inside a Markdown footnote
+                // should not turn adjacent prose into a path. Real technical
+                // markers outside the masked region still protect the token.
+                for (Match hit = Technical.Match(text, start, end - start); hit.Success; hit = hit.NextMatch())
+                {
+                    if (skip[hit.Index]) continue;
+                    Mark(start, end);
+                    break;
+                }
             }
         }
 
-        // Stop an unfinished quote at the line boundary while typing.
-        private static int QuoteEnd(string text, int start)
+        private static char ClosingQuote(char open)
         {
-            char open = text[start];
-            char close = open == '«' ? '»' : open == '“' ? '”' : open == '„' ? '“' : open;
-            int i = start + 1;
-            while (i < text.Length && text[i] != '\r' && text[i] != '\n')
-                if (text[i++] == close) break;
-            return i;
+            return open == '«' ? '»' : open == '“' ? '”' : open == '„' ? '“' : open;
         }
 
-        private static int CommandEnd(string text, int i)
+        // A pasted command can have a complete multiline argument. Without
+        // its closing quote only the current line is known to be protected.
+        private static int QuoteEnd(string text, int start, bool command = false)
         {
+            char close = ClosingQuote(text[start]);
+            int boundary = text.Length;
+            for (int i = start + 1; i < text.Length; i++)
+            {
+                if (text[i] == close) return i + 1;
+                if (text[i] != '\r' && text[i] != '\n') continue;
+                if (!command) return i;
+                if (boundary == text.Length) boundary = i;
+            }
+            return boundary;
+        }
+
+        private static int CommandEnd(string text, int i, out char quote)
+        {
+            quote = '\0';
             for (; i < text.Length && text[i] != '\r' && text[i] != '\n'; i++)
             {
                 char c = text[i];
-                if (c == '"' || c == '\'' || c == '«' || c == '“' || c == '„') i = QuoteEnd(text, i) - 1;
+                if (c == '"' || c == '\'' || c == '«' || c == '“' || c == '„')
+                {
+                    int next = QuoteEnd(text, i, true);
+                    if (next == text.Length && (next == i + 1 || text[next - 1] != ClosingQuote(c))) quote = c;
+                    i = next - 1;
+                }
                 else if (c == ',' && ProseAfterComma.IsMatch(text, i + 1)) return i + 1;
                 else if (i + 1 < text.Length && char.IsWhiteSpace(text[i + 1]) &&
                     (c == '—' || c == '–' || (".!?…".IndexOf(c) >= 0 && !char.IsWhiteSpace(text[i - 1]))))
@@ -88,5 +137,40 @@ namespace Pravka
         }
 
         internal bool At(int index) { return skip != null && skip[index]; }
+
+        // Our editor owns the document. Before queueing a bounded suffix, check
+        // whether its opening delimiter would be outside the worker's view.
+        // Never request a full document from an external application.
+        internal static bool ProtectedInPreview(string document, int caret)
+        {
+            if (caret < 1 || caret > document.Length) return true;
+            bool pending;
+            if (caret <= MarkdownProtection.HeaderEnd(document, out pending) || pending) return true;
+            string prefix = document.Substring(0, caret);
+            if (new TextProtection(prefix).ProtectedEnding(prefix)) return true;
+            // A soft break in existing code, a label or a command argument
+            // may only become clear from the closing delimiter to the right.
+            // Don't scan ordinary trailing prose on every key boundary.
+            if (caret == document.Length) return false;
+            const string open = "$`[<\"'«“„";
+            for (int i = 0; i < open.Length; i++)
+            {
+                char start = open[i];
+                char close = start == '[' ? ']' : start == '<' ? '>' : ClosingQuote(start);
+                // A reference definition can have a parenthesized title
+                // extending beyond the line containing the complete label.
+                if (prefix.IndexOf(start) >= 0 && (document.IndexOf(close, caret) >= 0 ||
+                    (start == '[' && document.IndexOf(')', caret) >= 0)))
+                    return new TextProtection(document).At(caret - 1);
+            }
+            return false;
+        }
+
+        internal bool ProtectedEnding(string text)
+        {
+            int last = text.Length - 1;
+            while (last >= 0 && Edit.Space(text[last])) last--;
+            return last < 0 || At(last) || (KeepEnding && text.Length - last > 2);
+        }
     }
 }

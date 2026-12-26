@@ -52,7 +52,7 @@ namespace Pravka
             count = tokens.Length;
         }
 
-        internal static SentenceReport Analyze(string text, Settings settings, out bool statement)
+        internal static SentenceReport Analyze(string text, Settings settings, out bool statement, bool explain = false)
         {
             statement = false;
             if (text.Length > Snapshot.SentenceLimit || !Sentence.IsMatch(text) || !Marker.IsMatch(text)) return null;
@@ -65,7 +65,12 @@ namespace Pravka
                 if (!word.NormalCase || (word.Forms.Length == 0 && !DomainLexicon.IsNoun(word.Lower))) return null;
                 tokens.Add(word);
             }
-            return new ClausePunctuation(text, tokens.ToArray()).Parse(out statement);
+            var syntax = new ClausePunctuation(text, tokens.ToArray());
+            var report = syntax.Parse(out statement);
+            if (report == null) return null;
+            if (!explain && !settings.Punctuation) report.Suggestion = null;
+            if (explain || (settings.Spelling && settings.Syntax)) syntax.ReportedAgreement(report, settings);
+            return report;
         }
 
         private string At(int i) { return i < 0 || i >= count ? "" : words[i].Lower; }
@@ -87,7 +92,7 @@ namespace Pravka
                 ((!Has(i, "NOUN") && !Has(i, "ADJF")) || Has(i, "indc"));
         }
 
-        private static bool Agrees(MorphReading subject, MorphReading verb)
+        internal static bool Agrees(MorphReading subject, MorphReading verb)
         {
             if (subject.Has("plur") != verb.Has("plur")) return false;
             if (verb.Has("1per") || verb.Has("2per") || verb.Has("3per"))
@@ -129,6 +134,13 @@ namespace Pravka
                 NounAgrees(i + 1, f, true)) ? i + 1 : i;
         }
 
+        // «Его» in «я его закрыл» is an object. The nominative readings
+        // belong to the possessive adjective («его окно»).
+        private bool ObjectPronoun(int i)
+        {
+            return Has(i, "NPRO") && !words[i].Forms.Any(f => f.Has("NPRO") && f.Has("nomn"));
+        }
+
         private bool SubjectFirst(int i, int end, bool coordinated = false)
         {
             i = SubjectHead(i);
@@ -136,7 +148,7 @@ namespace Pravka
             while (verb < end && verb - i <= 4 && !Comma(verb) &&
                 (At(verb) == "не" || At(verb) == "уже" || At(verb) == "тоже" || At(verb) == "сразу" ||
                  At(verb) == "ещё" || At(verb) == "еще" || At(verb) == "бы" || At(verb) == "наконец" ||
-                 At(verb) == "обязательно" || (Has(verb, "NPRO") && !Has(verb, "nomn")))) verb++;
+                 At(verb) == "обязательно" || ObjectPronoun(verb))) verb++;
             if (verb >= end || Comma(verb) || !Pair(i, verb)) return false;
             // In «он сел и чай выпил» or «он сел и мой отчёт стал читать»
             // the second noun can be an object of a shared subject.

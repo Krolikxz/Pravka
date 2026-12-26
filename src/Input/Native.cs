@@ -99,7 +99,17 @@ namespace Pravka
             return input;
         }
 
-        internal static bool TypeReplacement(Edit edit)
+        // Check the foreground field and input again after building either batch.
+        private static bool SendBatch(List<Input> events, IntPtr expectedFocus, uint inputTime)
+        {
+            var batch = events.ToArray();
+            var target = Target.Current();
+            if (target == null || target.Focus != expectedFocus || !KeysReleased() || LastInput() != inputTime)
+                return false;
+            return SendInput((uint)batch.Length, batch, Marshal.SizeOf(typeof(Input))) == batch.Length;
+        }
+
+        internal static bool TypeReplacement(Edit edit, IntPtr expectedFocus, uint inputTime)
         {
             if (edit.LongPunctuation) return false;
             const uint Up = 2, Extended = 1, Unicode = 4;
@@ -117,7 +127,7 @@ namespace Pravka
                 events.Add(Key(0, c, Unicode));
                 events.Add(Key(0, c, Unicode | Up));
             }
-            return SendInput((uint)events.Count, events.ToArray(), Marshal.SizeOf(typeof(Input))) == events.Count;
+            return SendBatch(events, expectedFocus, inputTime);
         }
 
         private static void Arrow(List<Input> events, ushort key, int count)
@@ -161,11 +171,7 @@ namespace Pravka
                 position = gap;
             }
             Arrow(events, Right, edit.OldText.Length - position);
-            var batch = events.ToArray();
-            var target = Target.Current();
-            if (target == null || target.Focus != expectedFocus || !KeysReleased() || LastInput() != inputTime)
-                return false;
-            return SendInput((uint)batch.Length, batch, Marshal.SizeOf(typeof(Input))) == batch.Length;
+            return SendBatch(events, expectedFocus, inputTime);
         }
     }
 }

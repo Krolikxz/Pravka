@@ -282,11 +282,23 @@ namespace Pravka
             SyntaxChecks();
             PunctuationChecks();
             ClauseSequenceChecks();
+            ReportedClauseChecks();
+            ReportedAgreementChecks();
+            AmbiguousSubjectChecks();
+            CorrectionReviewChecks();
+            ReviewHintChecks();
+            PunctuationHintChecks();
+            ReviewDialogChecks();
             LongPreviewChecks();
             ExternalSentenceChecks();
             ConjunctionChecks();
             Language();
             Context();
+            PrecisionRules();
+            MarkdownChecks();
+            MarkdownLinksChecks();
+            MarkdownInlineChecks();
+            ProtectedInputChecks();
             ReflexiveEndings();
             TechnicalText();
             UndoLearning();
@@ -357,6 +369,7 @@ namespace Pravka
                 preview.Editor.Text = engine.Apply("превет как дела? я думаю что севодня всё будет харашо",
                     defaults, true, true);
                 Render(preview, "Main");
+                RenderReview();
                 var update = new UpdateWindow(logo, true);
                 update.RenderStatus(null, false, false, true, null);
                 Render(update, "Updates");
