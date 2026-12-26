@@ -69,7 +69,9 @@ namespace Pravka
             InvalidUpdate(() => Release.ReadLimited(new MemoryStream(new byte[101]), 100), "download limit");
             Equal(100, Release.ReadLimited(new MemoryStream(new byte[100]), 100).Length, "download at limit");
 
-            string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "update-" + Guid.NewGuid().ToString("N"));
+            // Leave room for the installer's GUID suffix on long checkout paths.
+            string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "update-" + Path.GetRandomFileName());
+            if (Directory.Exists(root)) throw new IOException("Update test folder already exists.");
             Directory.CreateDirectory(root);
             try
             {
