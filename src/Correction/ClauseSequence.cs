@@ -31,9 +31,46 @@ namespace Pravka
         private Part current;
         private int start, predicate = -1;
 
+        // Check the two subjects before opening a relative clause or reported
+        // speech. A trailing time/condition clause can belong to both subjects.
+        private int Coordination(int end)
+        {
+            if (start != 0 || current.Role != Main || text.Contains("?")) return -1;
+            bool reported = At(end) == "что";
+            if (end < count && !reported && !words[end].Forms.Any(f => f.Lemma == "который")) return -1;
+            int and = -1;
+            for (int i = 0; i < end; i++)
+            {
+                if (At(i) == "и")
+                {
+                    if (and >= 0) return -1;
+                    and = i;
+                }
+                else if (Comma(i)) return -1;
+                // «Я думаю и он считает, что…» has a shared complement.
+                // «Я проверил домашку» already has its own direct object.
+                if (reported && and < 0 && words[i].Forms.Any(f => Reporting.Contains(f.Lemma)) &&
+                    !(Has(i, "tran") && Has(i + 1, "NOUN") && Has(i + 1, "accs"))) return -1;
+            }
+            if (and < 2 || and + 2 >= end || !SubjectFirst(0, and)) return -1;
+            return SubjectFirst(and + 1, end, true) ||
+                (InvertedClause(and + 1) && !Pair(SubjectHead(0), and + 1)) ? and : -1;
+        }
+
         private void FinishPart(int end)
         {
             if (start >= end) return;
+            int and = Coordination(end);
+            if (and >= 0)
+            {
+                current.Role = "Первая часть";
+                current.Detail = "Есть собственные подлежащее и сказуемое.";
+                current.Phrase.Append(text, 0, Offset(and));
+                commas.Add(and);
+                start = and;
+                current = new Part { Role = "Вторая часть", Detail = "Союз «и» соединяет две основы." };
+                parts.Add(current);
+            }
             int until = end == count ? text.TrimEnd('.', '!', '?', '…').Length : Offset(end);
             if (current.Phrase.Length != 0) current.Phrase.Append(" … ");
             current.Phrase.Append(text, words[start].Start, until - words[start].Start);
@@ -102,7 +139,12 @@ namespace Pravka
             if (Joined.Contains(At(i)) && At(i) != "не") return false;
             if (Comma(i) && HasClause(i, false)) return true;
             if (Has(i - 1, "PREP") || Has(i - 1, "CONJ") || Joined.Contains(At(i - 1))) return false;
-            if (Coordinator(i - 2) && (Has(i - 1, "ADVB") || At(i - 1) == "не")) return false;
+            if (SubjectHead(i - 1) == i) return false;
+            if (Coordinator(i - 2) && (Has(i - 1, "ADVB") || At(i - 1) == "не" || Pair(i - 1, i))) return false;
+            // «Когда я получил аппрув, начался созвон». Both nouns agree
+            // with «начался», but the first can be the object of «получил».
+            if (predicate == i - 1 && Has(predicate, "tran") && Has(i, "accs") && Has(i, "NOUN")) return false;
+            if (Has(i - 2, "tran") && Has(i - 1, "accs") && Has(i - 1, "NOUN") && InvertedClause(i)) return true;
             if (At(i) == "не" && Verb(i + 1) && Has(i + 1, "impr") && !Has(i + 1, "NOUN")) return true;
             return SubjectFirst(i, count) || (Verb(i) && !Has(i, "NOUN") &&
                 (Has(i, "impr") || Has(i, "1per") || Has(i, "2per")));
@@ -150,8 +192,8 @@ namespace Pravka
             bool joined = Coordinator(open - 1) && current.Head >= 0;
             int head = joined ? current.Head : open - 1;
             if (head < 0 || open <= start || Has(head, "PRCL") || (open != which && Comma(which)) ||
-                !words[head].Forms.Any(n => n.Has("NOUN") && words[which].Forms.Any(w =>
-                    w.Lemma == "который" && Agrees(n, w))) || !HasClause(which + 1, false)) return false;
+                !words[which].Forms.Any(w => w.Lemma == "который" && NounAgrees(head, w, false)) ||
+                !HasClause(which + 1, false)) return false;
             if (!joined && predicate < 0 && Has(head, "nomn"))
                 pending.Push(new Pending { Head = head, Parent = current });
             Begin(joined ? open - 1 : open, new Part { Role = Dependent, Head = head,
@@ -205,11 +247,9 @@ namespace Pravka
             Begin(0, new Part { Role = initial > 0 ? Dependent : Main, Marker = initial > 0 ? At(0) : null,
                 Detail = initial > 0 ? "Стоит перед главной частью." : "От неё зависит придаточная часть." }, false);
             if (initial > 0) pending.Push(new Pending { Marker = initial - 1 });
-            int and = -1;
             bool infinitive = At(initial - 1) == "чтобы" || At(0) == "прежде";
             for (int i = initial; i < count; i++)
             {
-                if (At(i) == "и") and = and == -1 ? i : -2;
                 if (i > 0 && words[i].Forms.Any(f => f.Lemma == "который"))
                 {
                     if (Relative(i)) infinitive = false;
@@ -234,16 +274,8 @@ namespace Pravka
                 parts[0].Role = Main;
                 parts[0].Detail = "От неё зависит придаточная часть.";
             }
-            if (parts.Count == 1 && and >= 2 && !text.Contains("?") && (!text.Contains(",") ||
-                (text.IndexOf(',') == Offset(and) && text.LastIndexOf(',') == Offset(and))) &&
-                SubjectFirst(0, and) && SubjectFirst(and + 1, count, true))
-            {
-                current.Role = "Первая часть";
-                current.Detail = "Есть собственные подлежащее и сказуемое.";
-                Begin(and, new Part { Role = "Вторая часть", Detail = "Союз «и» соединяет две основы." }, true);
-            }
-            if (parts.Count == 1) return null;
             FinishPart(count);
+            if (parts.Count == 1) return null;
             var result = new StringBuilder(text);
             foreach (int split in commas.Reverse())
                 if (!Comma(split)) result.Insert(Offset(split), ',');

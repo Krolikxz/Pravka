@@ -129,7 +129,7 @@ namespace Pravka
             if (part.Length == 0 || part.Length > 56) return false;
             foreach (char c in part)
             {
-                if ((c >= 'А' && c <= 'я') || "ёЁ \u00a0,.?!:;-".IndexOf(c) >= 0) continue;
+                if ((c >= 'А' && c <= 'я') || "ёЁ \u00a0,.?!…:;-".IndexOf(c) >= 0) continue;
                 if (source && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                     "`~[]{}'\"<>".IndexOf(c) >= 0)) continue;
                 return false;

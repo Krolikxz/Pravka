@@ -9,11 +9,29 @@ namespace Pravka
     {
         private static readonly HashSet<string> Nouns = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> Other = new HashSet<string>(StringComparer.Ordinal);
+        // Only these verified forms can supply agreement for a comma.
+        // They are not inflection paradigms and never trigger a word change.
+        internal enum ClauseForm { Unknown, Masculine, Feminine, FeminineObject, Plural }
+        private static readonly Dictionary<string, ClauseForm> ClauseForms =
+            new Dictionary<string, ClauseForm>(StringComparer.Ordinal);
 
         static DomainLexicon()
         {
+            foreach (string noun in ("аппрув апрув бэкап бекап бэкенд бекенд билд бэклог беклог " +
+                "вебинар датасет коммит пайплайн парсер плагин скрин созвон стендап тикет фронтенд").Split())
+            {
+                ClauseForms.Add(noun, ClauseForm.Masculine);
+                ClauseForms.Add(noun + (noun.EndsWith("г", StringComparison.Ordinal) ? "и" : "ы"), ClauseForm.Plural);
+            }
+            ClauseForms.Add("парсинг", ClauseForm.Masculine);
+            ClauseForms.Add("деплой", ClauseForm.Masculine);
+            foreach (string stem in "аватарк админк домашк дипломк методичк нейронк".Split())
+            {
+                ClauseForms.Add(stem + "а", ClauseForm.Feminine);
+                ClauseForms.Add(stem + "у", ClauseForm.FeminineObject);
+            }
             Add(Nouns, "аппрув апрув апдейт багфикс бекап бэкап бекенд бэкенд бэкэнд бекэнд " +
-                "бэклог беклог билд бэкендер вебинар датасет дебаггер девопс дедлайн джун " +
+                "билд бэкендер вебинар датасет дебаггер девопс дедлайн джун " +
                 "коммит коннект мидл пайплайн парсер плагин препрод прод продакт проджект " +
                 "промпт пулреквест пуллреквест разраб ребейз реверт ревьюер релиз сервер " +
                 "сисадмин созвон скрин скриншот спринт стендап тестер тикет тимлид тиммейт " +
@@ -21,7 +39,7 @@ namespace Pravka
                 "шорткат эндпоинт юзер видос репост мем лайкос препод матан алерт вайб " +
                 "донат рилс тильт хейт хейтер чеклист шортс ютуб ютюб читер кэшбэк бан разбан",
                 " а у ом е ы ов ам ами ах");
-            Add(Nouns, "баг блог дебаг конфиг лог форк фреймворк лайк митапчик чатик дейлик " +
+            Add(Nouns, "баг блог бэклог беклог дебаг конфиг лог форк фреймворк лайк митапчик чатик дейлик " +
                 "тестировщик курсовик зачетник зачётник дамаг лонг мемчик токсик пинг",
                 " а у ом е и ов ам ами ах");
             Add(Nouns, "депло хотке", "й я ю ем е и ев ям ями ях");
@@ -70,6 +88,11 @@ namespace Pravka
         }
 
         internal static bool IsNoun(string lower) { return Nouns.Contains(lower); }
+        internal static ClauseForm ForClause(string lower)
+        {
+            ClauseForm form;
+            return ClauseForms.TryGetValue(lower, out form) ? form : ClauseForm.Unknown;
+        }
         internal static bool Accepts(string lower) { return Nouns.Contains(lower) || Other.Contains(lower); }
     }
 }

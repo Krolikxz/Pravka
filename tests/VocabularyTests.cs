@@ -10,6 +10,7 @@ namespace Pravka
         private static void VocabularyChecks()
         {
             TechnicalRanges();
+            VocabularyPunctuation();
             foreach (var pair in new[] {
                 new[] { "заверщай работу после аппурва", "Завершай работу после аппрува" },
                 new[] { "хочу аппрву на коммти", "Хочу аппрув на коммит" },
@@ -82,6 +83,47 @@ namespace Pravka
             Full("git checkout ckjdj\r\nпревет", "git checkout ckjdj\r\nПривет.");
             Full("git помогает проверить коммти", "git помогает проверить коммит.");
             Full("k.,k.", "Люблю.");
+        }
+
+        private static void VocabularyPunctuation()
+        {
+            var options = new Settings { Replacements = Personal("апрв=аппрув") };
+            const string phrase = "Если мы получим апрв я сообщу что мы можем продолжить работу.";
+            const string fixedPhrase = "Если мы получим аппрув, я сообщу, что мы можем продолжить работу.";
+            Typing(phrase, fixedPhrase, options);
+            Equal(fixedPhrase, engine.Apply(phrase, options, true, true), "personal replacement and commas");
+            foreach (string technical in new[] { "https://пример.рф/апрв...", "ключ=апрв?!", "`апрв`…" })
+            {
+                Equal(technical, engine.Apply(technical, options, false, true), "live technical suffix");
+                Equal(technical, engine.Apply(technical, options, true, true), "technical suffix");
+            }
+            Equal(true, DomainLexicon.IsNoun("бэклоги"), "plural after г");
+            Equal(false, DomainLexicon.IsNoun("бэклогы"), "invalid plural");
+            foreach (var tail in new[] { "…", "… ", "...", "?!", "!!! " })
+            {
+                Equal(true, LiveCorrection.EndsWord("Жду аппурв" + tail), "trigger before " + tail);
+                Full("Жду аппурв" + tail, "Жду аппрув" + tail);
+                Live("Жду аппурв" + tail, "Жду аппрув" + tail);
+                Live("Жду аппурв " + tail, "Жду аппрув" + tail);
+                var input = "Жду апрв" + tail;
+                var corrected = engine.Apply(input, options, false, true);
+                Equal("Жду аппрув" + tail, corrected, "personal pair before " + tail);
+                Equal(true, Edit.Difference(input, corrected) != null, "applicable before " + tail);
+                using (var memory = new UndoMemory())
+                {
+                    var before = new Snapshot(input, true, input.Length, "native");
+                    var after = new Snapshot(corrected, true, corrected.Length, "native");
+                    string pair = memory.Pair(input, corrected);
+                    Equal(true, pair != null, "isolated word before " + tail);
+                    memory.Confirmed(before, after, pair, 100);
+                    Equal(true, memory.Observe(before, 200), "undo before " + tail);
+                    Equal(input, memory.PreserveWord(input, corrected), "keep cancelled personal change");
+                    Equal("Жду апрв. ", memory.PreserveWord("Жду апрв  ",
+                        engine.Apply("Жду апрв  ", options, false, true)), "punctuation after cancellation");
+                    Equal(null, memory.Pair("Если ты придёшь я дам апрв" + tail,
+                        "Если ты придёшь, я дам аппрув" + tail), "comma and word in one edit");
+                }
+            }
         }
 
         private static void TechnicalRanges()

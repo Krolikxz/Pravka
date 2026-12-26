@@ -42,7 +42,10 @@ namespace Pravka
         private static readonly Regex Intro = new Regex(
             @"(?:^|[.!?\r\n]\s*)(?:конечно(?: же)?|к сожалению|к счастью|во-первых|во-вторых|кстати|например|по-моему|пожалуйста)$", Insensitive);
         private static readonly Regex LastSentence = new Regex(@"[^.?!…\r\n]*$");
-        private static readonly Regex OnlyBoundary = new Regex(@"^ ?[.,!?:;…]?[ \u00a0]{0,2}\z");
+        private const string Delimiter = @"(?:[,:;…]|\.{1,3}|[!?]{1,3})";
+        private static readonly Regex OnlyBoundary = new Regex(@"^ ?" + Delimiter + @"?[ \u00a0]{0,2}\z");
+        private static readonly Regex SpaceBeforeMark = new Regex(
+            @"(?<=[а-яёА-ЯЁ]) (" + Delimiter + @")([ \u00a0]?)\z");
         private static readonly Regex RussianEnd = new Regex(@"[а-яёА-ЯЁ]$");
 
         public Corrector(WindowsSpelling windows) { dictionary = windows; }
@@ -95,7 +98,8 @@ namespace Pravka
 
         private static bool AtCaret(string text, int end)
         {
-            return text.Length - end <= 4 && OnlyBoundary.IsMatch(text.Substring(end));
+            // A stray space, up to three punctuation marks and two trailing spaces.
+            return text.Length - end <= 6 && OnlyBoundary.IsMatch(text.Substring(end));
         }
 
         private static string PersonalWord(string original, Settings settings)
@@ -433,7 +437,7 @@ namespace Pravka
             string result = output.ToString();
             bool finish = settings.Punctuation && processedLast;
             if (finish)
-                result = Regex.Replace(result, @"(?<=[а-яёА-ЯЁ]) ([.,!?;:])([ \u00a0]?)\z", "$1$2");
+                result = SpaceBeforeMark.Replace(result, "$1$2");
             bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
             bool statement = false;
             if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))

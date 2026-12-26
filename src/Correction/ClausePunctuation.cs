@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using ClauseForm = Pravka.DomainLexicon.ClauseForm;
 
 namespace Pravka
 {
@@ -60,8 +61,7 @@ namespace Pravka
             {
                 if (settings.ProtectedWord(m.Value)) return null;
                 var word = new SyntaxWord(m);
-                // A known domain noun may occur inside a clause even without
-                // a morphology entry. Never infer its case or agreement here.
+                // Terms without grammatical features can still occur inside a clause.
                 if (!word.NormalCase || (word.Forms.Length == 0 && !DomainLexicon.IsNoun(word.Lower))) return null;
                 tokens.Add(word);
             }
@@ -71,7 +71,12 @@ namespace Pravka
         private string At(int i) { return i < 0 || i >= count ? "" : words[i].Lower; }
         private bool Has(int i, string feature)
         {
-            return i >= 0 && i < count && words[i].Forms.Any(f => f.Has(feature));
+            if (i < 0 || i >= count) return false;
+            if (words[i].Forms.Length != 0) return words[i].Forms.Any(f => f.Has(feature));
+            ClauseForm form = DomainLexicon.ForClause(At(i));
+            if (form == ClauseForm.Unknown) return false;
+            return feature == "NOUN" || (feature == "nomn" && form != ClauseForm.FeminineObject) ||
+                (feature == "accs" && form != ClauseForm.Feminine);
         }
         private int Offset(int i) { return words[i - 1].Start + words[i - 1].Text.Length; }
         private bool Comma(int i) { return i > 0 && i < count && text[Offset(i)] == ','; }
@@ -88,7 +93,22 @@ namespace Pravka
             if (verb.Has("1per") || verb.Has("2per") || verb.Has("3per"))
                 return verb.Has(subject.Has("1per") ? "1per" : subject.Has("2per") ? "2per" : "3per");
             if (verb.Has("plur") || subject.Has("1per") || subject.Has("2per")) return true;
+            if (subject.Has("ms-f") || subject.Has("Ms-f")) return verb.Has("masc") || verb.Has("femn");
             return verb.Has(subject.Has("masc") ? "masc" : subject.Has("femn") ? "femn" : "neut");
+        }
+
+        private bool NounAgrees(int i, MorphReading other, bool subject)
+        {
+            if (words[i].Forms.Length != 0)
+                return words[i].Forms.Any(s => (subject ? s.Has("nomn") &&
+                    (s.Has("NPRO") || s.Has("NOUN") || s.Lemma == "весь") : s.Has("NOUN")) && Agrees(s, other));
+
+            // «Домашку» can govern «которую» but cannot be the subject of «готова».
+            ClauseForm form = DomainLexicon.ForClause(At(i));
+            if (form == ClauseForm.Unknown || (subject && form == ClauseForm.FeminineObject) ||
+                other.Has("1per") || other.Has("2per")) return false;
+            if (other.Has("plur") || form == ClauseForm.Plural) return other.Has("plur") && form == ClauseForm.Plural;
+            return other.Has("3per") || other.Has(form == ClauseForm.Masculine ? "masc" : "femn");
         }
 
         // Keep features of each reading together. An accusative noun followed
@@ -96,22 +116,41 @@ namespace Pravka
         private bool Pair(int subject, int verb)
         {
             if (verb < 0 || subject < 0 || verb >= count || subject >= count) return false;
-            return words[subject].Forms.Any(s => s.Has("nomn") &&
-                (s.Has("NPRO") || s.Has("NOUN") || s.Lemma == "весь") &&
-                words[verb].Forms.Any(v => (v.Has("indc") || v.Has("PRTS") || v.Has("ADJS")) && Agrees(s, v)));
+            return words[verb].Forms.Any(v => (v.Has("indc") || v.Has("PRTS") || v.Has("ADJS")) &&
+                NounAgrees(subject, v, true));
+        }
+
+        // Never put a comma inside «мой брат» or «наша коллега».
+        private int SubjectHead(int i)
+        {
+            if (i < 0 || !Has(i + 1, "NOUN") || Comma(i + 1)) return i;
+            return words[i].Forms.Any(f => f.Has("ADJF") && f.Has("nomn") &&
+                (f.Lemma == "мой" || f.Lemma == "твой" || f.Lemma == "наш" || f.Lemma == "ваш") &&
+                NounAgrees(i + 1, f, true)) ? i + 1 : i;
         }
 
         private bool SubjectFirst(int i, int end, bool coordinated = false)
         {
+            i = SubjectHead(i);
             int verb = i + 1;
             while (verb < end && verb - i <= 4 && !Comma(verb) &&
                 (At(verb) == "не" || At(verb) == "уже" || At(verb) == "тоже" || At(verb) == "сразу" ||
                  At(verb) == "ещё" || At(verb) == "еще" || At(verb) == "бы" || At(verb) == "наконец" ||
                  At(verb) == "обязательно" || (Has(verb, "NPRO") && !Has(verb, "nomn")))) verb++;
             if (verb >= end || Comma(verb) || !Pair(i, verb)) return false;
-            // In «он сел и чай выпил» the second noun can be an object
-            // of another verb with the original subject.
-            return !coordinated || !Has(i, "accs") || !Has(verb, "tran") || !Pair(0, verb);
+            // In «он сел и чай выпил» or «он сел и мой отчёт стал читать»
+            // the second noun can be an object of a shared subject.
+            if (!coordinated || !Has(i, "accs") || !Pair(SubjectHead(0), verb)) return true;
+            if (Has(verb, "tran")) return false;
+            for (int j = verb + 1; j < end && j <= verb + 3 && !Comma(j); j++)
+                if (Has(j, "INFN")) return false;
+            return true;
+        }
+
+        private bool InvertedClause(int i)
+        {
+            return Has(i + 1, "NOUN") && !Comma(i + 1) && Verb(i) && Has(i, "intr") &&
+                !Has(i, "tran") && !Has(i, "NOUN") && Pair(i + 1, i);
         }
 
         private int Conjunction(int i)
