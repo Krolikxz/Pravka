@@ -39,8 +39,8 @@ namespace Pravka
                 Image = icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom };
             logo.Disposed += delegate { logo.Image.Dispose(); };
             Controls.Add(logo);
-            Theme.Label(this, "Правка", 77, 9, 98, 36, 18, Theme.Ink, true);
-            Theme.Label(this, "v" + Program.Version, 176, 21, 100, 21, 9.5f, Theme.Muted);
+            Theme.Label(this, "Правка", 77, 9, 104, 36, 18, Theme.Ink, true);
+            Theme.Label(this, "v" + Program.Version, 183, 21, 100, 21, 9.5f, Theme.Muted);
             scope = Theme.Label(this, "", 79, 42, 238, 23, 9.5f, Theme.Muted);
             state = new SoftButton(this, "", 322, 20, 150, 38, Theme.Pale, Theme.Blue);
             state.Click += delegate { toggle(); };
@@ -177,27 +177,24 @@ namespace Pravka
 
         private void AnalyzeSentence()
         {
-            int revision = editorRevision, start = Editor.SelectionStart, length = Editor.SelectionLength;
-            string sentence = SentenceAnalysis.SentenceAt(Editor.Text, start, length);
+            var request = new EditorRequest(this);
+            string sentence = SentenceAnalysis.SentenceAt(request.Original, request.Start, request.Length);
             if (sentence == null)
             {
                 using (var help = new SentenceAnalysis(null)) help.ShowDialog(this);
                 Editor.Focus();
                 return;
             }
-            var options = settings.Copy();
             SetAnalysisBusy(sentenceAction);
             ThreadPool.QueueUserWorkItem(delegate
             {
-                var report = SentenceSyntax.Explain(sentence, options);
+                var report = SentenceSyntax.Explain(sentence, request.Options);
                 try
                 {
                     BeginInvoke(new Action(delegate
                     {
                         SetAnalysisBusy(null);
-                        if (!ContainsFocus || editorRevision != revision || Editor.SelectionStart != start ||
-                            Editor.SelectionLength != length || settings.Syntax != options.Syntax ||
-                            settings.Spelling != options.Spelling || settings.Exceptions != options.Exceptions) return;
+                        if (!ContainsFocus || !request.Current) return;
                         using (var dialog = new SentenceAnalysis(report)) dialog.ShowDialog(this);
                         Editor.Focus();
                     }));
@@ -259,6 +256,50 @@ namespace Pravka
                 settings.Punctuation == options.Punctuation && settings.DoubleSpace == options.DoubleSpace;
         }
 
+        // Snapshot taken on the UI thread. The worker uses only Original and
+        // Options. Both the return from the worker and the modal confirmation
+        // must still correspond to the same editor revision and selection.
+        internal sealed class EditorRequest
+        {
+            private readonly MainWindow owner;
+            private readonly int revision;
+            internal readonly int Start, Length;
+            internal readonly string Original;
+            internal readonly Settings Options;
+
+            internal EditorRequest(MainWindow window)
+            {
+                owner = window;
+                revision = owner.editorRevision;
+                Original = owner.Editor.Text;
+                Start = owner.Editor.SelectionStart;
+                Length = owner.Editor.SelectionLength;
+                Options = owner.settings.Copy();
+            }
+
+            internal bool Current
+            {
+                get
+                {
+                    return !owner.IsDisposed && !owner.Disposing && !owner.Editor.IsDisposed &&
+                        owner.editorRevision == revision && owner.Editor.SelectionStart == Start &&
+                        owner.Editor.SelectionLength == Length && owner.Editor.Text == Original && owner.SameRules(Options);
+                }
+            }
+
+            internal bool Confirm(CorrectionReview review, DialogResult response)
+            {
+                if (response != DialogResult.OK || !Current || review.Original != Original ||
+                    !owner.ReplaceText(Original, review.Result())) return false;
+                if (review.ExclusionCount > 0)
+                {
+                    owner.settings.Exceptions = review.Exceptions;
+                    owner.save();
+                }
+                return true;
+            }
+        }
+
         private bool ReplaceText(string original, string result)
         {
             if (Editor.Text != original) return false;
@@ -294,17 +335,10 @@ namespace Pravka
         {
             if (editorBusy || Editor.TextLength == 0) return;
             bool preview = sender == reviewButton;
-            int revision = editorRevision, start = Editor.SelectionStart, length = Editor.SelectionLength;
-            string original = Editor.Text;
-            var options = settings.Copy();
+            var request = new EditorRequest(this);
             IntPtr initial = paused || preview ? IntPtr.Zero : InputLanguageSwitch.Active(Editor.Handle);
-            Func<bool> current = delegate
-            {
-                return !IsDisposed && !Disposing && editorRevision == revision && Editor.Text == original &&
-                    Editor.SelectionStart == start && Editor.SelectionLength == length && SameRules(options);
-            };
             // Avoid tabbing into a settings control when disabling the active button.
-            if (ContainsFocus && Editor.Focus()) Editor.Select(start, length);
+            if (ContainsFocus && Editor.Focus()) Editor.Select(request.Start, request.Length);
             SetAnalysisBusy(preview ? reviewButton : check);
             try
             {
@@ -318,37 +352,27 @@ namespace Pravka
                         using (var spelling = new WindowsSpelling())
                         {
                             var engine = new Corrector(spelling);
-                            if (preview) review = CorrectionReview.Create(engine, original, options);
-                            else result = engine.Apply(original, options, true, true, out converted);
+                            if (preview) review = CorrectionReview.Create(engine, request.Original, request.Options);
+                            else result = engine.Apply(request.Original, request.Options, true, true, out converted);
                         }
                     });
                 }
                 catch (Exception)
                 {
-                    if (current() && ContainsFocus)
+                    if (request.Current && ContainsFocus)
                         MessageBox.Show(this, "Не удалось проверить текст. Исходный текст сохранён.",
                             "Правка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-                if (!current() || !ContainsFocus) return;
+                if (!request.Current || !ContainsFocus) return;
                 if (preview)
                 {
                     using (var dialog = new ReviewDialog(review, Editor.MaxLength))
-                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    if (!current()) return;
-                    result = review.Result();
-                }
-                if (!ReplaceText(original, result)) return;
-                if (preview)
-                {
-                    if (review.ExclusionCount > 0)
-                    {
-                        settings.Exceptions = review.Exceptions;
-                        save();
-                    }
+                        request.Confirm(review, dialog.ShowDialog(this));
                     return;
                 }
-                if (!Editor.Focused || paused || result == original ||
+                if (!ReplaceText(request.Original, result)) return;
+                if (!Editor.Focused || paused || result == request.Original ||
                     !InputLanguageSwitch.ShouldSwitch(settings, converted, initial)) return;
                 var target = Target.Current();
                 if (target != null && target.Focus == Editor.Handle) InputLanguageSwitch.Request(target, initial);

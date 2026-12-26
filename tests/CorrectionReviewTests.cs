@@ -106,9 +106,39 @@ namespace Pravka
                 "use sentence analysis reason");
         }
 
+        private static void CapitalAndAdvice(string original, string normal, string advised, string both)
+        {
+            var review = CheckReview(original, defaults, "capital with advice");
+            Equal(1, review.Changes.Length, "single original span");
+            Equal(2, review.Choices.Length, "two choices within one span");
+            var capital = review.Choices.Single(c => !c.Optional);
+            var advice = review.Choices.Single(c => c.Optional);
+            Equal(original, review.Result(), "clear capital and advice");
+            capital.Selected = true;
+            Equal(normal, review.Result(), "capital only");
+            advice.Selected = true;
+            int start, length;
+            string combined = review.Result(advice, out start, out length);
+            Equal(both, combined, "capital and advice compose");
+            Equal(Corrector.UpperFirst(advice.After), combined.Substring(start, length), "combined highlight");
+            capital.Selected = false;
+            Equal(advised, review.Result(), "advice only");
+        }
+
         private static void CorrectionReviewChecks()
         {
             ReviewExclusions();
+            CapitalAndAdvice("одеть пальто.", "Одеть пальто.", "надеть пальто.", "Надеть пальто.");
+            CapitalAndAdvice("в тайне от коллег я работал.", "В тайне от коллег я работал.",
+                "втайне от коллег я работал.", "Втайне от коллег я работал.");
+            var both = CorrectionReview.Create(engine, "одеть пальто. одеть пальто", defaults);
+            foreach (var choice in both.Choices) choice.Selected = true;
+            Equal("Надеть пальто. Надеть пальто.", both.Result(), "same advice twice");
+            Equal(true, both.ToggleException(both.Choices[1]), "exclude word via advice");
+            Equal("одеть пальто. одеть пальто.", both.Result(), "capital and advice blocked, period retained");
+            Equal(true, both.ToggleException(both.Choices[0]), "restore via capital");
+            Equal("Надеть пальто. Надеть пальто.", both.Result(), "restore repeated choices");
+            CheckReview("одеть пальто", new Settings { Capitals = false }, "advice alone without capital");
             foreach (string text in new[] { "", " \r\n\t", "Работаем от А до Я.", "👩‍💻", "~~~\r\nпревет\r\n~~~" })
                 Equal(0, CheckReview(text, defaults, "unchanged review").Changes.Length, "no edits");
 

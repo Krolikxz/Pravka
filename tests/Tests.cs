@@ -294,6 +294,7 @@ namespace Pravka
             PrecisionRules();
             MarkdownChecks();
             MarkdownLinksChecks();
+            MarkdownInlineChecks();
             ProtectedInputChecks();
             ReflexiveEndings();
             TechnicalText();

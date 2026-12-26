@@ -63,6 +63,23 @@ namespace Pravka
             }
             Equal("", options.Exceptions, "no implicit persistence");
 
+            var combined = CorrectionReview.Create(engine, "одень шапку.", options);
+            using (var form = new ReviewDialog(combined, 10000))
+            {
+                Layout(form);
+                var list = Descendants(form).OfType<CheckedListBox>().Single();
+                Equal(2, list.Items.Count, "capital and advice in the dialog");
+                Equal(1, list.CheckedItems.Count, "only capital selected initially");
+                list.SetItemChecked(1, true);
+                Equal("Надень шапку.", combined.Result(), "advice with capital");
+                list.SetItemChecked(0, false);
+                Equal("надень шапку.", combined.Result(), "advice alone");
+                ReviewClick(form, "Снять все");
+                Equal("одень шапку.", combined.Result(), "clear combined choices");
+                ReviewClick(form, "Как в «Исправить»");
+                Equal("Одень шапку.", combined.Result(), "restore automatic capital");
+            }
+
             var tooLong = CorrectionReview.Create(engine, "Превет", options);
             using (var form = new ReviewDialog(tooLong, 6))
             {
@@ -79,8 +96,10 @@ namespace Pravka
                 Equal(form.AcceptButton, form.CancelButton, "no changes only closes");
                 Equal(DialogResult.Cancel, form.AcceptButton.DialogResult, "empty review cannot apply");
             }
+            int saves = 0;
+            MainWindow.EditorRequest disposed;
             using (var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
-            using (var window = new MainWindow(options, icon, false, false, delegate { }, delegate { }))
+            using (var window = new MainWindow(options, icon, false, false, delegate { }, delegate { saves++; }))
             {
                 Layout(window);
                 var review = Descendants(window).OfType<Button>().Single(b => b.Text == "Проверить");
@@ -93,18 +112,68 @@ namespace Pravka
                 Equal(true, review.Enabled && check.Enabled, "manual checks are available on pause");
                 editor.Select(0, 6);
                 string corrected = engine.Apply(text, options, true, true);
-                var replace = typeof(MainWindow).GetMethod("ReplaceText", BindingFlags.Instance | BindingFlags.NonPublic);
-                Equal(false, replace.Invoke(window, new object[] { "Устаревший текст.", corrected }), "stale result");
+                var request = new MainWindow.EditorRequest(window);
+                var changes = CorrectionReview.Create(engine, text, request.Options);
+                Equal(true, request.Current, "fresh editor request");
+                Equal(false, request.Confirm(changes, DialogResult.Cancel), "dismiss with selection");
+                Equal(false, request.Confirm(combined, DialogResult.OK), "result from another document");
                 Equal(text, editor.Text, "no stale changes");
                 Equal("Превет", editor.SelectedText, "no stale selection changes");
-                Equal(true, replace.Invoke(window, new object[] { text, corrected }), "one-shot editor replacement");
+                editor.Select(0, 0);
+                Equal(false, request.Confirm(changes, DialogResult.OK), "changed selection length");
+                editor.Select(1, 6);
+                Equal(false, request.Confirm(changes, DialogResult.OK), "changed selection start");
+                editor.Select(0, 6);
+                editor.Text = text + "!";
+                Equal(false, request.Confirm(changes, DialogResult.OK), "document changed during review");
+                editor.Text = text;
+                editor.Select(0, 6);
+                Equal(false, request.Confirm(changes, DialogResult.OK), "same text but different revision");
+                request = new MainWindow.EditorRequest(window);
+                foreach (string flag in new[] { "Spelling", "Punctuation", "Syntax", "Layout", "Capitals",
+                    "Windows", "DoubleSpace", "SwitchToRussian" })
+                {
+                    var field = typeof(Settings).GetField(flag);
+                    bool old = (bool)field.GetValue(options);
+                    field.SetValue(options, !old);
+                    Equal(false, request.Confirm(changes, DialogResult.OK), "stale option " + flag);
+                    field.SetValue(options, old);
+                }
+                options.Exceptions = "Альфа";
+                Equal(false, request.Confirm(changes, DialogResult.OK), "exception list changed");
+                options.Exceptions = "";
+                string error;
+                PersonalReplacements personal;
+                Equal(true, PersonalReplacements.TryParse("ипи = апи", out personal, out error), "replacement setup");
+                options.Replacements = personal;
+                Equal(false, request.Confirm(changes, DialogResult.OK), "personal dictionary changed");
+                options.Replacements = PersonalReplacements.Empty;
+                Equal("Превет", editor.SelectedText, "stale options leave original selection");
+                Equal(true, request.Confirm(changes, DialogResult.OK), "one-shot editor replacement");
                 Equal(corrected, editor.Text, "editor result");
                 Equal(true, editor.CanUndo, "undo possible");
                 editor.Undo();
                 Equal(text, editor.Text, "single undo restores original");
+                Equal(0, saves, "ordinary review does not save settings");
+                request = new MainWindow.EditorRequest(window);
+                changes = CorrectionReview.Create(engine, text, request.Options);
+                changes.ToggleException(changes.Choices[0]);
+                changes.Choices.Single(c => c.Optional).Selected = true;
+                Equal(false, request.Confirm(changes, DialogResult.Cancel), "cancel staged exception");
+                Equal(0, saves, "cancel skips settings write");
+                Equal("", options.Exceptions, "cancel preserves dictionary");
+                Equal(text, editor.Text, "cancel preserves document");
+                Equal(true, request.Confirm(changes, DialogResult.OK), "apply advice plus exception");
+                Equal("Превет. Мне нужно надеть пальто. Вот превет.", editor.Text, "confirmed advice");
+                Equal("превет", options.Exceptions, "confirm adds the selected word only");
+                Equal(1, saves, "persist exactly once");
+                Equal(false, request.Confirm(changes, DialogResult.OK), "cannot apply stale review twice");
+                Equal(1, saves, "no duplicate save");
                 editor.Clear();
                 Equal(false, review.Enabled || check.Enabled, "cleared buttons");
+                disposed = new MainWindow.EditorRequest(window);
             }
+            Equal(false, disposed.Current, "window closed during check");
         }
     }
 }

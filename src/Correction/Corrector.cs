@@ -22,10 +22,21 @@ namespace Pravka
         private const string WordStart = @"(?<![\p{L}\p{M}\d_@#$/\\\-])";
         private const string WordEnd = @"(?![\p{L}\p{M}\d_@#/\\\-])";
         private const string RussianWord = @"[а-яёА-ЯЁ]+";
-        // Paired emphasis can wrap a whole word. Never split snake_case.
-        private static readonly Regex Word = new Regex(WordStart + RussianWord + WordEnd +
-            "|(?<=" + WordStart + "_)" + RussianWord + "(?=_" + WordEnd + ")" +
-            "|(?<=" + WordStart + "__)" + RussianWord + "(?=__" + WordEnd + ")");
+        private static readonly Regex Word = new Regex(WordStart + RussianWord + WordEnd);
+        private static readonly Regex EmphasizedWord = new Regex(Word.ToString() + Emphasis("_") + Emphasis("__"));
+
+        // Only allow an underscore as a boundary if the same delimiter also
+        // bounds the other end of the phrase. Never split snake_case. Look
+        // through a short run of prose, not across lines or other delimiters.
+        private static string Emphasis(string marker)
+        {
+            string start = WordStart + marker, end = marker + WordEnd;
+            const string prose = @"[\p{L}\p{M}\d ,;:!?…«»—–.\u00a0-]{0,255}";
+            const string separator = @"[ ,;:!?….\u00a0]";
+            return "|(?<=" + start + ")" + RussianWord + "(?=(?:" + separator + prose + @"(?<!\s))?" + end + ")" +
+                "|(?<=" + separator + ")(?=" + RussianWord + end + ")(?<=" + start + @"\p{L}" + prose +
+                separator + ")" + RussianWord;
+        }
         private static readonly Regex Capital = new Regex(@"(?:^|[\r\n]|[.?!…][ \u00a0]+)[ \t\u00a0«„“""(]*$");
         private static readonly Regex Abbreviation = new Regex(
             @"\b(?:см|ср|напр|рис|табл|стр|разд|пп|подп|гл|им|ул|пер|просп|кв|др|т\.[ \u00a0]*[чекндп])$", Insensitive);
@@ -164,7 +175,7 @@ namespace Pravka
             return Char.IsUpper(original[0]) ? UpperFirst(fixedWord) : fixedWord;
         }
 
-        private static string UpperFirst(string word)
+        internal static string UpperFirst(string word)
         {
             return Char.ToUpperInvariant(word[0]) + word.Substring(1);
         }
@@ -458,9 +469,10 @@ namespace Pravka
             // and typing see the same neighbours. A live pass must never revisit
             // an earlier word, which the user might have just restored.
             bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
+            Regex words = text.IndexOf('_') < 0 ? Word : EmphasizedWord;
             if (personal)
             {
-                string mapped = Word.Replace(text, m =>
+                string mapped = words.Replace(text, m =>
                 {
                     if ((!startsAtBeginning && m.Index == 0) || (!whole && !AtCaret(text, m.Index + m.Length)) ||
                         protection.At(m.Index)) return m.Value;
@@ -478,7 +490,7 @@ namespace Pravka
             var output = new StringBuilder(text.Length + 8);
             int consumed = 0;
             bool processedLast = false;
-            var matches = Word.Matches(text);
+            var matches = words.Matches(text);
             for (int i = whole ? 0 : Math.Max(0, matches.Count - MaxFragments); i < matches.Count; i++)
             {
                 Match m = matches[i];

@@ -28,7 +28,7 @@ namespace Pravka
             BackColor = Theme.Paper;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = ShowInTaskbar = ShowIcon = false;
-            if (review.Changes.Length == 0)
+            if (review.Choices.Length == 0)
             {
                 ClientSize = new Size(432, 138);
                 Theme.Label(this, "Правок нет", 19, 10, 390, 35, 15, Theme.Ink, true);
@@ -73,7 +73,7 @@ namespace Pravka
             AcceptButton = apply;
 
             choices.BeginUpdate();
-            foreach (var change in review.Changes)
+            foreach (var change in review.Choices)
                 choices.Items.Add((change.Optional ? "Совет · " : "") + Caption(change), change.Included);
             choices.EndUpdate();
             choices.SelectedIndex = 0;
@@ -85,7 +85,7 @@ namespace Pravka
             {
                 int index = choices.SelectedIndex;
                 if (index < 0) return;
-                if (!review.ToggleException(review.Changes[index]))
+                if (!review.ToggleException(review.Choices[index]))
                 {
                     MessageBox.Show(this, "В словаре нет места для нового исключения. Сократите список слов.",
                         "Исключения", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -108,6 +108,7 @@ namespace Pravka
 
         private string Caption(ReviewChange change)
         {
+            if (change.Advice != null) return "Заглавная буква в «" + change.Before + "»";
             string label;
             if (change.Before == "" || change.After == "")
             {
@@ -127,7 +128,7 @@ namespace Pravka
         private void OnChoice(object sender, ItemCheckEventArgs e)
         {
             if (updating) return;
-            var edit = review.Changes[e.Index];
+            var edit = review.Choices[e.Index];
             if (edit.BlockedBy != null) e.NewValue = CheckState.Unchecked;
             else edit.Selected = e.NewValue == CheckState.Checked;
             // CheckedListBox raises ItemCheck before it updates its own state.
@@ -140,9 +141,9 @@ namespace Pravka
             choices.BeginUpdate();
             try
             {
-                for (int i = 0; i < review.Changes.Length; i++)
+                for (int i = 0; i < review.Choices.Length; i++)
                 {
-                    var item = review.Changes[i];
+                    var item = review.Choices[i];
                     if (automatic.HasValue) item.Selected = automatic.Value && !item.Optional;
                     if (choices.GetItemChecked(i) != item.Included) choices.SetItemChecked(i, item.Included);
                 }
@@ -158,7 +159,7 @@ namespace Pravka
         private void ShowChoice(int index)
         {
             if (index < 0) return;
-            var edit = review.Changes[index];
+            var edit = review.Choices[index];
             category.Text = (edit.Optional ? "Совет · " : "") + edit.Category;
             reason.Text = Caption(edit) + Environment.NewLine + Environment.NewLine +
                 (edit.BlockedBy == null ? edit.Reason : "Слово «" + edit.BlockedBy +
@@ -172,9 +173,9 @@ namespace Pravka
             if (preview.Text != result) preview.Text = result;
             preview.Select(start, length);
             preview.ScrollToCaret();
-            foreach (var item in review.Changes) if (item.Included) count++;
+            foreach (var item in review.Choices) if (item.Included) count++;
             bool fits = result.Length <= maxLength;
-            status.Text = fits ? "Выбрано " + count + " из " + review.Changes.Length +
+            status.Text = fits ? "Выбрано " + count + " из " + review.Choices.Length +
                 (review.ExclusionCount == 0 ? "" : "   ·   Новых исключений " + review.ExclusionCount) :
                 "Результат длиннее " + maxLength + " символов. Снимите часть отметок.";
             status.ForeColor = fits ? Theme.Muted : Color.FromArgb(154, 57, 34);

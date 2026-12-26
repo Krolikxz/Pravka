@@ -11,12 +11,14 @@ namespace Pravka
         internal readonly int Start;
         internal readonly string Before, After, Category, Reason, ExceptionWord;
         internal readonly bool Optional;
+        internal readonly ReviewChange Advice;
         internal bool Selected;
         internal string BlockedBy;
         internal bool Included { get { return Selected && BlockedBy == null; } }
         internal int End { get { return Start + Before.Length; } }
 
-        internal ReviewChange(int start, string before, string after, string category, string reason, bool optional)
+        internal ReviewChange(int start, string before, string after, string category, string reason, bool optional,
+            ReviewChange advice = null)
         {
             Start = start;
             Before = before;
@@ -24,6 +26,7 @@ namespace Pravka
             Category = category;
             Reason = reason;
             Optional = optional;
+            Advice = advice;
             Selected = !optional;
             if (SingleWord.IsMatch(before)) ExceptionWord = before.ToLowerInvariant();
         }
@@ -34,7 +37,9 @@ namespace Pravka
     internal sealed class CorrectionReview
     {
         internal readonly string Original;
-        internal readonly ReviewChange[] Changes;
+        // Changes are disjoint source spans. Choices are rows in the dialog:
+        // a capital and a spelling suggestion may share one span.
+        internal readonly ReviewChange[] Changes, Choices;
         private readonly string originalExceptions;
         private readonly List<string> pending = new List<string>();
         private static readonly Regex Words = new Regex(@"[а-яёА-ЯЁa-zA-Z]+");
@@ -45,6 +50,13 @@ namespace Pravka
         {
             Original = original;
             Changes = changes.ToArray();
+            var choices = new List<ReviewChange>(Changes.Length);
+            foreach (var edit in Changes)
+            {
+                choices.Add(edit);
+                if (edit.Advice != null) choices.Add(edit.Advice);
+            }
+            Choices = choices.Count == Changes.Length ? Changes : choices.ToArray();
             originalExceptions = Exceptions = exceptions;
         }
 
@@ -61,7 +73,22 @@ namespace Pravka
             {
                 while (next < automatic.Count && automatic[next].End <= hint.Start)
                     merged.Add(automatic[next++]);
-                if (next < automatic.Count && automatic[next].Start < hint.End) continue;
+                if (next < automatic.Count && automatic[next].Start < hint.End)
+                {
+                    // «одеть пальто» can become «Одеть» or «надеть» or «Надеть».
+                    // Compose only a pure initial capital, with no other edits
+                    // inside the phrase. Keep a single contiguous source span.
+                    var edit = automatic[next];
+                    if (edit.Start == hint.Start && edit.End <= hint.End && edit.Before.Length != 0 &&
+                        edit.After == Corrector.UpperFirst(edit.Before) && hint.After.Length != 0 &&
+                        (next + 1 == automatic.Count || automatic[next + 1].Start >= hint.End))
+                    {
+                        merged.Add(new ReviewChange(edit.Start, hint.Before, Corrector.UpperFirst(hint.Before),
+                            edit.Category, edit.Reason, false, hint));
+                        next++;
+                    }
+                    continue;
+                }
                 if (merged.Count == 0 || merged[merged.Count - 1].End <= hint.Start) merged.Add(hint);
             }
             while (next < automatic.Count) merged.Add(automatic[next++]);
@@ -75,7 +102,7 @@ namespace Pravka
         internal bool ToggleException(ReviewChange edit)
         {
             string word = edit.ExceptionWord;
-            if (word == null || Array.IndexOf(Changes, edit) < 0) return false;
+            if (word == null || Array.IndexOf(Choices, edit) < 0) return false;
             if (!pending.Remove(word))
             {
                 // Same limit as the existing word list in the dictionary dialog.
@@ -86,7 +113,7 @@ namespace Pravka
             if (pending.Count != 0)
                 Exceptions += (Exceptions.Length == 0 ? "" : ", ") + String.Join(", ", pending);
             var blocked = new HashSet<string>(pending, StringComparer.OrdinalIgnoreCase);
-            foreach (var item in Changes)
+            foreach (var item in Choices)
             {
                 item.BlockedBy = null;
                 if (pending.Count == 0) continue;
@@ -113,13 +140,16 @@ namespace Pravka
             start = length = 0;
             foreach (var edit in Changes)
             {
-                if (edit == focus)
+                bool advice = edit.Advice != null && edit.Advice.Included;
+                string replacement = advice ? (edit.Included ? Corrector.UpperFirst(edit.Advice.After) : edit.Advice.After) :
+                    edit.Included ? edit.After : edit.Before;
+                if (focus != null && (edit == focus || edit.Advice == focus))
                 {
                     start = result.Length + edit.Start - position;
-                    length = edit.Included ? edit.After.Length : edit.Before.Length;
+                    length = replacement.Length;
                 }
-                if (!edit.Included) continue;
-                result.Append(Original, position, edit.Start - position).Append(edit.After);
+                if (!edit.Included && !advice) continue;
+                result.Append(Original, position, edit.Start - position).Append(replacement);
                 position = edit.End;
             }
             return result.Append(Original, position, Original.Length - position).ToString();

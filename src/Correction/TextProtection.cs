@@ -66,7 +66,16 @@ namespace Pravka
                 // A closing quote may be immediately followed by prose.
                 int start = token.Index, end = start + token.Length;
                 while (start < end && skip[start]) start++;
-                if (start < end && Technical.Match(text, start, end - start).Success) Mark(start, end);
+                if (start == end) continue;
+                // A slash in </span> or a URL inside a Markdown footnote
+                // should not turn adjacent prose into a path. Real technical
+                // markers outside the masked region still protect the token.
+                for (Match hit = Technical.Match(text, start, end - start); hit.Success; hit = hit.NextMatch())
+                {
+                    if (skip[hit.Index]) continue;
+                    Mark(start, end);
+                    break;
+                }
             }
         }
 
@@ -122,7 +131,11 @@ namespace Pravka
             if (caret < 1 || caret > document.Length) return true;
             if (caret <= MarkdownProtection.HeaderEnd(document)) return true;
             string prefix = document.Substring(0, caret);
-            return new TextProtection(prefix).ProtectedEnding(prefix);
+            if (new TextProtection(prefix).ProtectedEnding(prefix)) return true;
+            // The caret can be inside an existing inline formula whose
+            // closing delimiter isn't part of the prefix seen by the worker.
+            return caret < document.Length && prefix.IndexOf('$') >= 0 &&
+                document.IndexOf('$', caret) >= 0 && new TextProtection(document).At(caret - 1);
         }
 
         internal bool ProtectedEnding(string text)

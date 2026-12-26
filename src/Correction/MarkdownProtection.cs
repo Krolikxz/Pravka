@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 
 namespace Pravka
 {
@@ -48,6 +49,17 @@ namespace Pravka
             while (n < end && n - i < 9 && text[n] >= '0' && text[n] <= '9') n++;
             return n > i && n < end && (text[n] == '.' || text[n] == ')') && SpaceAfter(text, n + 1, end)
                 ? n + 1 : i;
+        }
+
+        private static void ReadQuotes(string text, ref int i, int end, ref int margin, ref int depth, int listIndent)
+        {
+            while (i < end && text[i] == '>' && i - margin <= listIndent + 3)
+            {
+                depth++;
+                margin = i + 1;
+                if (margin < end && text[margin] == ' ') margin++;
+                i = SkipSpace(text, margin, end);
+            }
         }
 
         private static int LineEnd(string text, int start)
@@ -125,6 +137,24 @@ namespace Pravka
                 char c = text[i];
                 if (c == '\\' && i + 1 < end) { i++; continue; }
                 if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                // Brackets inside inline code or an HTML attribute/comment
+                // are literal characters, not the end of the link label.
+                if (close == ']' && (c == '`' || c == '<'))
+                {
+                    string open;
+                    int after = c == '`' ? SpanEnd(text, i, end, out open) : HtmlEnd(text, i, end, out open);
+                    if (after > i)
+                    {
+                        if (open != null && after == text.Length)
+                        {
+                            opening = new string('[', depth) + "x " + open;
+                            return after;
+                        }
+                        if (after > end) end = LineEnd(text, after);
+                        i = after - 1;
+                        continue;
+                    }
+                }
                 if (close == ')' && c == '<' && (i == start + 1 || Char.IsWhiteSpace(text[i - 1])))
                 { quote = '>'; continue; }
                 if (close == ')' && (c == '"' || c == '\'') && Char.IsWhiteSpace(text[i - 1]))
@@ -158,8 +188,10 @@ namespace Pravka
             }
             if (text[i] == '<')
             {
-                int angle = text.IndexOf('>', i, end - i);
-                if (angle < 0) return end;
+                int angle = i + 1;
+                while (angle < end && text[angle] != '>')
+                    angle += text[angle] == '\\' ? 2 : 1;
+                if (angle >= end) return end;
                 i = angle + 1;
             }
             else while (i < end && !Char.IsWhiteSpace(text[i])) i++;
@@ -212,9 +244,98 @@ namespace Pravka
             return end;
         }
 
-        private static int TagEnd(string text, int start, int end, out string opening)
+        private static bool MathPrefix(string text, int first, int end)
+        {
+            if (first + 1 >= end) return false;
+            if (text[first] == '\\') return Char.IsLetter(text[first + 1]);
+            if (!Char.IsLetter(text[first])) return false;
+            int op = SkipSpace(text, first + 1, end);
+            return op < end && "_^+-*=\\{".IndexOf(text[op]) >= 0;
+        }
+
+        private static int MathEnd(string text, int start, int end, int width, out string continuation)
+        {
+            continuation = null;
+            int first = start + width;
+            if (width > 2 || first == end || (width == 1 && Char.IsWhiteSpace(text[first]))) return start;
+            for (int i = first; i < end; i++)
+            {
+                if (text[i] == '\\') { i++; continue; }
+                if (text[i] != '$') continue;
+                int size = Run(text, i, end);
+                if (size != width) { i += size - 1; continue; }
+                // Do not turn two separate prices into an inline formula.
+                if (width == 1 && Char.IsWhiteSpace(text[i - 1])) return start;
+                return i + width;
+            }
+            // Before the closing dollar is typed, require positive evidence
+            // such as a TeX command or a variable followed by an operator.
+            if (width == 1 && !MathPrefix(text, first, end)) return start;
+            if (end == text.Length) continuation = width == 1 ? "$x + " : "$$x + ";
+            return end;
+        }
+
+        // Consume a raw HTML element without letting a quoted attribute, a
+        // comment, or a nested key such as <kbd><kbd>Alt</kbd>… end it early.
+        // Never recurse on untrusted nesting depth.
+        private static int ElementEnd(string text, int start, string name, out int depth)
+        {
+            depth = 1;
+            while (start < text.Length)
+            {
+                int tag = text.IndexOf('<', start);
+                if (tag < 0 || tag + 1 == text.Length) break;
+                start = tag + 1;
+                if (text.Length - tag >= 4 && String.CompareOrdinal(text, tag, "<!--", 0, 4) == 0)
+                {
+                    int close = text.IndexOf("-->", tag + 4, StringComparison.Ordinal);
+                    if (close < 0) break;
+                    start = close + 3;
+                    continue;
+                }
+                bool closing = text[start] == '/';
+                int word = start + (closing ? 1 : 0);
+                if (word == text.Length || !Char.IsLetter(text[word])) continue;
+                int next = word + name.Length;
+                bool same = next < text.Length && (text[next] == '>' || Char.IsWhiteSpace(text[next])) &&
+                    String.Compare(text, word, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) == 0;
+                if (closing && same)
+                {
+                    while (next < text.Length && Char.IsWhiteSpace(text[next])) next++;
+                    if (next < text.Length && text[next] == '>')
+                    {
+                        if (--depth == 0) return next + 1;
+                        start = next + 1;
+                        continue;
+                    }
+                }
+                char quote = '\0';
+                for (start = word + 1; start < text.Length; start++)
+                {
+                    char c = text[start];
+                    if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                    if (c == '<') break;
+                    if (c == '"' || c == '\'') quote = c;
+                    if (c != '>') continue;
+                    if (!closing && same && text[start - 1] != '/') depth++;
+                    start++;
+                    break;
+                }
+            }
+            return -1;
+        }
+
+        private static int HtmlEnd(string text, int start, int end, out string opening)
         {
             opening = null;
+            if (end - start >= 4 && String.CompareOrdinal(text, start, "<!--", 0, 4) == 0)
+            {
+                int close = text.IndexOf("-->", start + 4, StringComparison.Ordinal);
+                if (close >= 0) return close + 3;
+                opening = "<!-- ";
+                return text.Length;
+            }
+            if (start + 1 == end || (!Char.IsLetter(text[start + 1]) && text[start + 1] != '/')) return start;
             char quote = '\0';
             int fallback = end;
             for (int i = start + 1; i < text.Length; i++)
@@ -237,18 +358,17 @@ namespace Pravka
                 // Raw code elements can include arbitrary Markdown characters.
                 int n = start + 1;
                 while (n < i && Char.IsLetter(text[n])) n++;
-                if (n - start > 7 || (n < i && !Char.IsWhiteSpace(text[n]))) return i + 1;
+                if (n - start > 9 || (n < i && !Char.IsWhiteSpace(text[n]))) return i + 1;
                 string tag = text.Substring(start + 1, n - start - 1).ToLowerInvariant();
-                if (tag != "code" && tag != "pre" && tag != "script" && tag != "style") return i + 1;
-                string closing = "</" + tag;
-                int close = i + 1;
-                while ((close = text.IndexOf(closing, close, StringComparison.OrdinalIgnoreCase)) >= 0)
-                {
-                    close += closing.Length;
-                    while (close < text.Length && Char.IsWhiteSpace(text[close])) close++;
-                    if (close < text.Length && text[close] == '>') return close + 1;
-                }
-                opening = "<" + tag + ">x ";
+                if (tag != "code" && tag != "pre" && tag != "script" && tag != "style" &&
+                    tag != "kbd" && tag != "samp" && tag != "textarea" && tag != "tt" &&
+                    tag != "var" && tag != "math") return i + 1;
+                int depth;
+                int after = ElementEnd(text, i + 1, tag, out depth);
+                if (after >= 0) return after;
+                var context = new StringBuilder();
+                for (int level = 0; level < depth; level++) context.Append('<').Append(tag).Append('>');
+                opening = context.Append("x ").ToString();
                 return text.Length;
             }
             return fallback;
@@ -280,14 +400,8 @@ namespace Pravka
                 int i = SkipSpace(text, start, end);
                 if (i == end) continue;
                 int depth = 0, margin = start;
-                while (i < end && text[i] == '>' && i - margin < 4)
-                {
-                    depth++;
-                    keepEnding = true;
-                    margin = i + 1;
-                    if (margin < end && text[margin] == ' ') margin++;
-                    i = SkipSpace(text, margin, end);
-                }
+                ReadQuotes(text, ref i, end, ref margin, ref depth, fence == '\0' ? 0 : fenceIndent);
+                if (depth != 0) keepEnding = true;
                 bool tab = text.IndexOf('\t', margin, i - margin) >= 0;
                 bool indent = i - margin >= 4 || tab;
                 if (fence != '\0')
@@ -316,8 +430,8 @@ namespace Pravka
                         Protect(skip, start, end);
                         continue;
                     }
-                    int prefix = ListPrefix(text, i, end);
-                    if (prefix != i)
+                    int listIndent = 0, prefix;
+                    while ((prefix = ListPrefix(text, i, end)) != i)
                     {
                         keepEnding = true;
                         i = SkipSpace(text, prefix, end);
@@ -325,8 +439,12 @@ namespace Pravka
                         {
                             if (end == text.Length) continuation = "    x ";
                             Protect(skip, start, end);
-                            continue;
+                            i = end;
+                            break;
                         }
+                        listIndent += i - margin;
+                        margin = i;
+                        ReadQuotes(text, ref i, end, ref margin, ref depth, 0);
                     }
                     if (i == end) continue;
                     char c = text[i];
@@ -339,7 +457,7 @@ namespace Pravka
                             fence = c;
                             fenceWidth = width;
                             fenceDepth = depth;
-                            fenceIndent = keepEnding && prefix < i ? i - margin : 0;
+                            fenceIndent = listIndent;
                             Protect(skip, start, end);
                             continue;
                         }
@@ -367,15 +485,12 @@ namespace Pravka
                     char c = text[i];
                     if (c == '\\' && i + 1 < end) { i += 2; continue; }
                     if (c == '`') i = SpanEnd(text, i, end, out continuation);
-                    else if (c == '$' && i + 1 < end && !Char.IsWhiteSpace(text[i + 1]))
+                    else if (c == '$')
                     {
-                        // Only paired inline delimiters. Two currency amounts
-                        // in the same sentence must not hide the prose between.
                         int width = Run(text, i, end);
-                        int close = text.IndexOf('$', i + width, end - i - width);
-                        if (width > 2 || close <= i + width || Char.IsWhiteSpace(text[close - 1]) ||
-                            Run(text, close, end) != width) { i += width; continue; }
-                        i = close + width;
+                        int after = MathEnd(text, i, end, width, out continuation);
+                        if (after == i) { i += width; continue; }
+                        i = after;
                     }
                     else if (c == '[')
                     {
@@ -384,15 +499,10 @@ namespace Pravka
                             i = Balanced(text, i, i < end ? end : LineEnd(text, i), text[i] == '(' ? ')' : ']',
                                 out continuation);
                     }
-                    else if (c == '<' && end - i >= 4 && String.CompareOrdinal(text, i, "<!--", 0, 4) == 0)
+                    else if (c == '<')
                     {
-                        int close = text.IndexOf("-->", i + 4, StringComparison.Ordinal);
-                        i = close < 0 ? text.Length : close + 3;
-                        if (close < 0) continuation = "<!-- ";
-                    }
-                    else if (c == '<' && i + 1 < end && (Char.IsLetter(text[i + 1]) || text[i + 1] == '/'))
-                    {
-                        i = TagEnd(text, i, end, out continuation);
+                        i = HtmlEnd(text, i, end, out continuation);
+                        if (i == from) { i++; continue; }
                     }
                     else
                     {
@@ -407,7 +517,14 @@ namespace Pravka
             }
             // Recreate only delimiter syntax, never a substring of the editor.
             if (fence != '\0')
-                continuation = new string('>', fenceDepth) + new string(fence, fenceWidth) + "\nx ";
+            {
+                // Represent the width of a list marker with anonymous bullets.
+                // A later window can then recognize an indented closing fence.
+                var context = new StringBuilder();
+                if (fenceIndent % 2 != 0) context.Append(' ');
+                for (int width = 2; width <= fenceIndent; width += 2) context.Append("- ");
+                continuation = context.Append('>', fenceDepth).Append(fence, fenceWidth).Append("\nx ").ToString();
+            }
             return keepEnding;
         }
     }
