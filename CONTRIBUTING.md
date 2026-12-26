@@ -92,7 +92,11 @@ Live("Я тоже ", "Я тоже ");
 Full("на самомделе всё хорошо", "На самом деле всё хорошо.");
 ```
 
-Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\WordAnalysis.png`, `obj\Applications.png`, `obj\Updates.png`, `obj\Exclusions.png` и `obj\PersonalReplacements.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
+Для [защиты Markdown](src/Correction/MarkdownProtection.cs) проверьте одно и то же слово внутри разметки и в соседнем абзаце. В [MarkdownLinksTests.cs](tests/MarkdownLinksTests.cs) есть примеры с переносами строк, вложенными цитатами и курсором внутри готового текста. Проверьте и незаконченный фрагмент, и возобновление замен после закрывающего знака.
+
+В [предпросмотре](src/Correction/CorrectionReview.cs) исходные отметки должны дать тот же текст, что и «Исправить». При снятии всех отметок исходный текст должен восстановиться в точности. Проверьте оба варианта в [CorrectionReviewTests.cs](tests/CorrectionReviewTests.cs). Для нового совета проверьте и явный выбор, и отсутствие автоматической правки при наборе.
+
+Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте его снимок в `obj`. Для главного окна и предпросмотра это `Main.png` и `Review.png`, для разбора текста — `WordAnalysis.png`, `SentenceAnalysis.png`, `ClausePunctuation.png` и `LongSentence.png`. Настройки и обновления показаны в `Applications.png`, `Exclusions.png`, `PersonalReplacements.png` и `Updates.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
 
 ### Интерактивные проверки
 

@@ -18,6 +18,24 @@ namespace Pravka
                 .Invoke(button, new object[] { EventArgs.Empty });
         }
 
+        // The walkthrough in the guide highlights a suggestion with the
+        // arrow keys. This should not accept it or alter the default preview.
+        private static void RenderReview()
+        {
+            const string sample = "Превет, Анна! Я знаю что ты уже в пути. Не забудь одеть пальто и оплатить за проезд.";
+            const string result = "Привет, Анна! Я знаю, что ты уже в пути. Не забудь одеть пальто и оплатить за проезд.";
+            var model = CorrectionReview.Create(engine, sample, defaults);
+            var form = new ReviewDialog(model, 10000);
+            Layout(form);
+            var list = Descendants(form).OfType<CheckedListBox>().Single();
+            Equal(4, list.Items.Count, "guide review example");
+            list.SelectedIndex = Array.FindIndex(model.Choices, c => c.Optional && c.Before == "одеть");
+            Equal(2, list.SelectedIndex, "guide highlights the first suggestion");
+            Equal(2, list.CheckedItems.Count, "only spelling and comma accepted");
+            Equal(result, model.Result(), "guide initial review result");
+            Render(form, "Review");
+        }
+
         private static void ReviewDialogChecks()
         {
             const string text = "Превет. Мне нужно одеть пальто. Вот превет.";

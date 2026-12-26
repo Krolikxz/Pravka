@@ -369,9 +369,7 @@ namespace Pravka
                 preview.Editor.Text = engine.Apply("превет как дела? я думаю что севодня всё будет харашо",
                     defaults, true, true);
                 Render(preview, "Main");
-                var sampleReview = CorrectionReview.Create(engine,
-                    "Превет, Анна! Я знаю что ты уже в пути. Не забудь одеть пальто и оплатить за проезд.", defaults);
-                Render(new ReviewDialog(sampleReview, 10000), "Review");
+                RenderReview();
                 var update = new UpdateWindow(logo, true);
                 update.RenderStatus(null, false, false, true, null);
                 Render(update, "Updates");
