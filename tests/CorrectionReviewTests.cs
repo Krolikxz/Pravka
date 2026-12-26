@@ -139,6 +139,7 @@ namespace Pravka
             Equal(true, both.ToggleException(both.Choices[0]), "restore via capital");
             Equal("Надеть пальто. Надеть пальто.", both.Result(), "restore repeated choices");
             CheckReview("одеть пальто", new Settings { Capitals = false }, "advice alone without capital");
+            CheckReview("так же хотелосьбы встретится", defaults, "joined words and reflexive ending");
             foreach (string text in new[] { "", " \r\n\t", "Работаем от А до Я.", "👩‍💻", "~~~\r\nпревет\r\n~~~" })
                 Equal(0, CheckReview(text, defaults, "unchanged review").Changes.Length, "no edits");
 
@@ -161,6 +162,15 @@ namespace Pravka
             var ending = CheckReview(lastWord, defaults, "word and final mark");
             Equal("Привет", SelectReviewRange(ending, 0, lastWord.Length), "accept word without terminal punctuation");
             Equal("превет.", SelectReviewRange(ending, 0, lastWord.Length, true), "accept only terminal punctuation");
+
+            var question = CheckReview("Какты думаешь.", defaults, "missing space and question mark");
+            Equal("Как ты думаешь.", SelectReviewRange(question, 0, "Какты".Length), "restore only space");
+            Equal("Какты думаешь?", SelectReviewRange(question, 0, "Какты".Length, true), "replace only period");
+            Equal(true, question.Changes.Any(c => c.Before == "." && c.After == "?" && c.Category == "Пунктуация"),
+                "question mark category");
+            var verb = CheckReview("Как ты думаеш.", defaults, "misspelt verb and question mark");
+            Equal("Как ты думаешь.", SelectReviewRange(verb, 0, "Как ты думаеш".Length), "fix verb and keep period");
+            Equal("Как ты думаеш?", SelectReviewRange(verb, 0, "Как ты думаеш".Length, true), "keep verb and fix period");
 
             var adjacent = CheckReview("Проетк который мы обсуждали готов.", defaults, "word and clause commas");
             Equal("Проект который мы обсуждали готов.", SelectReviewRange(adjacent, 0, "Проетк".Length),
