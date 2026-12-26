@@ -5,8 +5,55 @@ namespace Pravka
 {
     internal static partial class Tests
     {
+        private static void PreviewPointChecks()
+        {
+            Equal(true, LiveCorrection.Fresh(100, 599), "last valid millisecond");
+            Equal(false, LiveCorrection.Fresh(100, 600), "expired at 500 milliseconds");
+            Equal(false, LiveCorrection.Fresh(100, 99), "invalid time");
+            Equal(true, LiveCorrection.Fresh(Int32.MaxValue - 10, Int32.MinValue + 1), "clock rollover");
+            Equal(false, LiveCorrection.Fresh(Int32.MaxValue - 10, Int32.MinValue + 500), "expiry after rollover");
+
+            const string lineBreak = "\r\n";
+            string line = new string('я', Snapshot.Limit + 10) + " превет ";
+            string text = line + lineBreak + "~~~" + lineBreak + line;
+            int first = line.Length, second = text.Length;
+            var point = LiveCorrection.PreviewPoint.Capture(text, first, first, 0, 12);
+            Equal(true, point != null, "preview checked at the prose caret");
+            if (point == null) return;
+            Equal(null, LiveCorrection.PreviewPoint.Capture(text, first, second, 0, 12), "caret moved before callback");
+            Equal(null, LiveCorrection.PreviewPoint.Capture(text, second, second, 0, 12), "same suffix inside code");
+            Equal(null, LiveCorrection.PreviewPoint.Capture(text, first, first, 1, 12), "selection in preview");
+            Equal(null, LiveCorrection.PreviewPoint.Capture(text, -1, -1, 0, 12), "invalid position");
+            Equal(false, point.Matches(null, 12), "unreadable preview");
+            using (var box = new TextBox { Multiline = true, WordWrap = false, Text = text })
+            {
+                var field = new NativeField(box.Handle, true);
+                box.Select(first, 0);
+                var prose = field.Read();
+                Equal(true, point.Matches(prose, 12), "current preview text");
+                box.Select(second, 0);
+                var code = field.Read();
+                Equal(prose.Text, code.Text, "identical bounded snapshots");
+                Equal(false, point.Matches(code, 12), "different position after callback");
+
+                // Change only a delimiter outside the bounded window, then
+                // restore it. The original validation must remain invalid.
+                string changed = "~~~" + text.Substring(3);
+                box.Text = changed;
+                box.Select(first, 0);
+                var newer = field.Read();
+                Equal(true, prose.IsSame(newer), "same caret, new markup outside window");
+                Equal(false, point.Matches(newer, 13), "new revision");
+                Equal(null, LiveCorrection.PreviewPoint.Capture(changed, first, first, 0, 13), "new fence");
+                box.Text = text;
+                box.Select(first, 0);
+                Equal(false, point.Matches(field.Read(), 14), "original text restored");
+            }
+        }
+
         private static void LongPreviewChecks()
         {
+            PreviewPointChecks();
             const string sentence = "Когда я вернусь мы поговорим о том как прошла наша встреча " +
                 "с коллегами из другого города и почему нам было так важно обсудить " +
                 "все детали нового проекта до начала следующей недели в спокойной обстановке " +

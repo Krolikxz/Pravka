@@ -100,6 +100,25 @@ namespace Pravka
                 Equal(sentence, result.Text, "reset removes both commas");
             }
 
+            // The 40-character cut lands between the two UTF-16 units of the emoji.
+            const string gerund = "Оценив конкурентоспособность я подготовил отчёт.\r\n";
+            string tail = "😀" + new string('я', 39);
+            foreach (var pair in new[] { new[] { "Слово", "Слово" }, new[] { tail, tail },
+                new[] { "Метка" + tail, "…" + tail } })
+            using (var form = new ReviewDialog(CorrectionReview.Create(engine, gerund + pair[0], options), 10000))
+            {
+                Layout(form);
+                var list = Descendants(form).OfType<CheckedListBox>().Single();
+                var reason = Descendants(form).OfType<TextBox>().Single(t => t.AccessibleName.StartsWith("Вариант"));
+                const string caption = "Запятая после «конкурентоспособность»";
+                Equal(true, list.Items[0].ToString().Contains(caption), "complete long word in advice list");
+                Equal(true, reason.Text.Contains(caption), "complete long word in explanation");
+                list.SelectedIndex = 1;
+                string ending = "Точка после «" + pair[1] + "»";
+                Equal(ending, list.Items[1], "caption respects line and surrogate boundaries");
+                Equal(true, reason.Text.Contains(ending), "same context in punctuation explanation");
+            }
+
             var dependent = CorrectionReview.Create(engine, "коллеги проверьте отчёт.", options);
             using (var form = new ReviewDialog(dependent, 10000))
             {

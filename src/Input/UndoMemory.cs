@@ -26,7 +26,9 @@ namespace Pravka
 
         internal string ContextStamp(string text, int start, int count)
         {
-            return Fingerprint("context|" + text.Substring(start, count));
+            // Providers can report a space as NBSP and normalize it on the
+            // next keystroke. This stamp is only for vetoing corrections.
+            return Fingerprint("context|" + text.Substring(start, count).Replace('\u00a0', ' '));
         }
 
         private string Stamp(Snapshot snapshot)

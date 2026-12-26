@@ -207,19 +207,22 @@ namespace Pravka
         private const int MaxLine = 2048;
         private readonly IntPtr handle;
         private readonly bool preview;
-        private readonly Func<bool> sentenceAllowed;
+        private readonly Func<bool> sentenceAllowed, writeAllowed;
         private readonly bool doubleSpace;
         private static readonly int OwnPid = Process.GetCurrentProcess().Id;
 
-        public NativeField(IntPtr hwnd, bool preview = false, Func<bool> sentenceAllowed = null, bool doubleSpace = true)
+        public NativeField(IntPtr hwnd, bool preview = false, Func<bool> sentenceAllowed = null, bool doubleSpace = true,
+            Func<bool> writeAllowed = null)
         {
             handle = hwnd;
             this.preview = preview;
             this.sentenceAllowed = sentenceAllowed;
             this.doubleSpace = doubleSpace;
+            this.writeAllowed = writeAllowed;
         }
 
         private bool CanExtend() { return sentenceAllowed != null ? sentenceAllowed() : preview; }
+        private bool CanWrite() { return writeAllowed == null || writeAllowed(); }
 
         public static bool Handles(IntPtr hwnd)
         {
@@ -329,8 +332,8 @@ namespace Pravka
         public bool Replace(Snapshot snapshot, Edit edit)
         {
             uint inputTime = edit.LongPunctuation && !preview ? Native.LastInput() : 0;
-            if (edit.LongPunctuation && (!CanExtend() || !snapshot.IsSame(Read()) ||
-                !snapshot.Text.EndsWith(edit.OldText, StringComparison.Ordinal))) return false;
+            if ((edit.LongPunctuation && !CanExtend()) || !snapshot.IsSame(Read()) ||
+                !snapshot.Text.EndsWith(edit.OldText, StringComparison.Ordinal)) return false;
             int caret = snapshot.Position, from = caret - edit.OldText.Length;
             if (from < 0) return false;
             int growth = edit.NewText.Length - edit.OldText.Length;
@@ -349,13 +352,14 @@ namespace Pravka
                     !Selection(out start, out end) || start != caret || end != caret) return false;
                 // Replacing an entire RichEdit selection would lose formatting.
                 if (name.ToString().IndexOf("RICHEDIT", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return Native.TypePunctuation(edit, handle, inputTime);
+                    return CanWrite() && Native.TypePunctuation(edit, handle, inputTime);
             }
             IntPtr replacement = Marshal.StringToHGlobalUni(edit.NewText);
             try
             {
+                if (!CanWrite()) return false;
                 Message(SetSel, from, new IntPtr(caret));
-                if (!Selection(out start, out end) || start != from || end != caret) return false;
+                if (!Selection(out start, out end) || start != from || end != caret || !CanWrite()) return false;
                 Message(ReplaceSel, 1, replacement); // TRUE enables the field's native undo.
                 return true;
             }
@@ -369,16 +373,17 @@ namespace Pravka
     {
         private readonly Target target;
         private readonly AutomationElement source;
-        private readonly Func<bool> sentenceAllowed;
+        private readonly Func<bool> sentenceAllowed, writeAllowed;
         private readonly bool doubleSpace;
         private TextPatternRange caret, originalCaret;
         public AccessibleField(Target target, AutomationElement source, Func<bool> sentenceAllowed = null,
-            bool doubleSpace = true)
+            bool doubleSpace = true, Func<bool> writeAllowed = null)
         {
             this.target = target;
             this.source = source;
             this.sentenceAllowed = sentenceAllowed;
             this.doubleSpace = doubleSpace;
+            this.writeAllowed = writeAllowed;
         }
 
         internal static bool IsEditorCandidate(ControlType type)
@@ -481,7 +486,11 @@ namespace Pravka
             return document != null && EndsAtBoundary(document, out complete);
         }
 
-        public Snapshot ReadAtBoundary() { return Read(true); }
+        public Snapshot ReadAtBoundary()
+        {
+            originalCaret = null;
+            return Read(true);
+        }
         public Snapshot Read() { return Read(false); }
 
         private Snapshot Read(bool requireBoundary)
@@ -502,34 +511,37 @@ namespace Pravka
                 range.CompareEndpoints(End, document, End) > 0) return null;
             string text = range.GetText(limit + 1);
             if (String.IsNullOrEmpty(text) || text.Length > limit) return null;
-            if (requireBoundary) originalCaret = caret.Clone();
             int[] id = source.GetRuntimeId();
             if (id == null || id.Length == 0) return null;
+            if (requireBoundary) originalCaret = caret.Clone();
             return new Snapshot(text, offset <= 0, text.Length, String.Join(".", id));
         }
 
         public bool Replace(Snapshot snapshot, Edit change)
         {
             uint time = Native.LastInput();
-            if (change.LongPunctuation && (originalCaret == null || sentenceAllowed == null ||
-                !sentenceAllowed() || !snapshot.IsSame(Read()))) return false;
+            if (originalCaret == null || (change.LongPunctuation && (sentenceAllowed == null || !sentenceAllowed())) ||
+                !snapshot.IsSame(Read()) || !snapshot.Text.EndsWith(change.OldText, StringComparison.Ordinal)) return false;
             var document = FocusedDocument();
             if (document == null) return false;
             // Two positions in the same editor may have identical visible
             // suffixes, e.g. a word inside a code block and one in prose.
-            if (originalCaret != null && caret.CompareEndpoints(Start, originalCaret, Start) != 0) return false;
+            if (caret.CompareEndpoints(Start, originalCaret, Start) != 0) return false;
             var suffix = caret.Clone();
             if (suffix.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character,
                     -change.OldText.Length) != -change.OldText.Length ||
                 suffix.CompareEndpoints(Start, document, Start) < 0 ||
                 suffix.GetText(change.OldText.Length + 1) != change.OldText) return false;
+            // Selection can also change programmatically without a change of
+            // focus or a new timestamp from GetLastInputInfo.
+            if ((change.LongPunctuation && !sentenceAllowed()) || FocusedDocument() == null ||
+                caret.CompareEndpoints(Start, originalCaret, Start) != 0 || !target.IsCurrent() ||
+                !Native.KeysReleased() || Native.LastInput() != time ||
+                (writeAllowed != null && !writeAllowed())) return false;
             // Submit selection and Unicode text as one input batch. Never send
             // Enter, delete, Ctrl+A, or a clipboard command to another application.
-            AutomationElement focused;
-            if (FocusedText(target, out focused) == null || !Automation.Compare(source, focused) ||
-                (change.LongPunctuation && !sentenceAllowed()) || !target.IsCurrent() ||
-                !Native.KeysReleased() || Native.LastInput() != time) return false;
-            return change.LongPunctuation ? Native.TypePunctuation(change, target.Focus, time) : Native.TypeReplacement(change);
+            return change.LongPunctuation ? Native.TypePunctuation(change, target.Focus, time) :
+                Native.TypeReplacement(change, target.Focus, time);
         }
     }
 }

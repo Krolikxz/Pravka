@@ -117,10 +117,13 @@ namespace Pravka
                 string action = change.Before != "" ? "Убрать пробел" :
                     change.After == " " ? "Пробел" : change.After == "," ? "Запятая" :
                     change.After == "." ? "Точка" : change.After == "?" ? "Вопросительный знак" : change.Category;
+                // Keep a full word accepted by the sentence rules. For longer
+                // tokens, mark the omitted prefix and keep a surrogate pair intact.
                 int start = change.Start;
-                while (start > 0 && !Char.IsWhiteSpace(review.Original[start - 1]) && change.Start - start < 20) start--;
+                while (start > 0 && change.Start - start < 40 && !Char.IsWhiteSpace(review.Original[start - 1])) start--;
                 if (start > 0 && start < change.Start && Char.IsSurrogatePair(review.Original, start - 1)) start--;
                 string left = review.Original.Substring(start, change.Start - start);
+                if (start > 0 && !Char.IsWhiteSpace(review.Original[start - 1])) left = "…" + left;
                 label = left.Length == 0 ? action : action + " после «" + left + "»";
             }
             else label = change.Before + "  →  " + change.After;

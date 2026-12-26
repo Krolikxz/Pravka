@@ -77,9 +77,64 @@ namespace Pravka
             Full(typo, complete);
         }
 
+        private static void ShortFieldEdits()
+        {
+            const string typo = "превет ", corrected = "привет ";
+            var edit = Edit.Difference(typo, corrected);
+            string line = new string('я', Snapshot.Limit) + " " + typo;
+            string text = line + "\r\n" + line;
+            using (var box = new TextBox { Multiline = true, WordWrap = false, Text = text })
+            {
+                bool allowed = true, revokedDuringSelection = false;
+                var field = new NativeField(box.Handle, sentenceAllowed: () => false,
+                    writeAllowed: () => allowed && (!revokedDuringSelection || box.SelectionLength == 0));
+                box.Select(line.Length, 0);
+                var first = field.Read();
+                box.Select(box.TextLength, 0);
+                var original = field.Read();
+                Equal(Snapshot.Limit, original.Text.Length, "short input window");
+                Equal(first.Text, original.Text, "identical suffixes at two carets");
+                Equal(false, field.Replace(first, edit), "short edit at another identical suffix");
+                Equal(text, box.Text, "other occurrence untouched");
+
+                box.Select(box.TextLength - edit.OldText.Length, edit.OldText.Length);
+                Equal(false, field.Replace(original, edit), "short edit after selection");
+                Equal(edit.OldText, box.SelectedText, "existing selection untouched");
+
+                string changed = text.Substring(0, text.Length - typo.Length - 2) + "ю " + typo;
+                box.Text = changed;
+                box.Select(box.TextLength, 0);
+                Equal(original.Position, field.Read().Position, "same short edit position");
+                Equal(false, field.Replace(original, edit), "short edit after context changed");
+                Equal(changed, box.Text, "new context untouched");
+
+                box.Text = text;
+                box.Select(box.TextLength, 0);
+                original = field.Read();
+                allowed = false;
+                Equal(false, field.Replace(original, edit), "short write permission revoked");
+                Equal(0, box.SelectionLength, "denied edit did not select text");
+                allowed = true;
+                box.ReadOnly = true;
+                Equal(false, field.Replace(original, edit), "short edit after read-only change");
+                box.ReadOnly = false;
+                box.Select(box.TextLength, 0);
+                Equal(false, field.Replace(original, Edit.Difference("привот ", corrected)), "wrong short edit suffix");
+                revokedDuringSelection = true;
+                Equal(false, field.Replace(original, edit), "permission lost between selection and replacement");
+                Equal(text, box.Text, "denied short edits left text intact");
+
+                revokedDuringSelection = false;
+                box.Select(box.TextLength, 0);
+                Equal(true, field.Replace(original, edit), "short edit without long sentence permission");
+                Equal(text.Substring(0, text.Length - typo.Length) + corrected, box.Text, "only last word changed");
+            }
+        }
+
         private static void ExternalSentenceChecks()
         {
             CombinedSentenceEdits();
+            ShortFieldEdits();
             string input = LongSentence.Replace(",", "");
             foreach (char delimiter in ".!?…")
             {
@@ -127,6 +182,9 @@ namespace Pravka
                 Equal(Snapshot.Limit, field.Read().Text.Length, "long context revoked");
                 Equal(false, field.Replace(original, edit), "revoke after capture");
                 allowed = true;
+                var denied = new NativeField(box.Handle, false, () => allowed, writeAllowed: () => false);
+                Equal(false, denied.Replace(original, edit), "long context without write permission");
+                Equal(0, box.SelectionLength, "denied long edit did not select text");
                 box.Select(0, box.TextLength);
                 Equal(null, field.Read(), "selection prevents long read");
                 Equal(false, field.Replace(original, edit), "selection after capture");

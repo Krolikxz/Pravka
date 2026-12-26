@@ -63,6 +63,18 @@ namespace Pravka
             Full("---\nпревет.\n---", "---\nПривет.\n---");
             Full("---\nПример: текст\nпревет.\n---", "---\nПример: текст\nПривет.\n---");
             Equal(true, TextProtection.ProtectedInPreview(metadata + "превет.", 17), "inside existing YAML");
+            foreach (string input in new[] {
+                "---\ntitle: превет ", "\ufeff---\r\nname: ghbdtn ",
+                "---\ntags:\n  - проетк ", "---\ntitle: |\n  Превет. Они работает. " })
+            {
+                Equal(true, TextProtection.ProtectedInPreview(input, input.Length), "pending metadata");
+                Equal(null, LiveCorrection.PreviewPoint.Capture(input, input.Length, input.Length, 0, 4),
+                    "do not queue a word inside pending metadata");
+                string closed = input + "\n---\nПревет ";
+                Equal(false, TextProtection.ProtectedInPreview(closed, closed.Length), "resumed after metadata");
+            }
+            foreach (string input in new[] { "---\nпревет ", "---\nТекст без ключа. ", "---\nname: text\nПревет " })
+                Equal(false, TextProtection.ProtectedInPreview(input, input.Length), "horizontal rule before prose");
             Full("$$\nпревет ghbdtn\nОни работает.\n$$\nпроетк.",
                 "$$\nпревет ghbdtn\nОни работает.\n$$\nПроект.");
             Full("Формула $x + превет + ghbdtn + y$ и проетк.", "Формула $x + превет + ghbdtn + y$ и проект.");

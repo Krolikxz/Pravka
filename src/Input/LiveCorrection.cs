@@ -13,7 +13,7 @@ namespace Pravka
         private readonly ManualResetEvent stop = new ManualResetEvent(false);
         private readonly AutoResetEvent bind = new AutoResetEvent(false);
         private readonly AutoResetEvent changed = new AutoResetEvent(false);
-        private volatile int generation;
+        private volatile int generation, previewRevision;
         private int clearUndo;
         private volatile bool paused, disposed;
         private volatile Settings settings;
@@ -34,6 +34,42 @@ namespace Pravka
             public Subscription Source;
             public AutomationElement Sender;
             public char Delimiter;
+            public PreviewPoint Point;
+        }
+
+        // The markup check uses our editor's complete prefix on the UI
+        // thread. Retain just the position and revision it was checked at.
+        internal sealed class PreviewPoint
+        {
+            private readonly int position, revision;
+
+            private PreviewPoint(int caret, int version)
+            {
+                position = caret;
+                revision = version;
+            }
+
+            internal static PreviewPoint Capture(string text, int expected, int caret, int selected, int version)
+            {
+                if (caret != expected || selected != 0 || caret < 1 || caret > text.Length ||
+                    TextProtection.ProtectedInPreview(text, caret)) return null;
+                return new PreviewPoint(caret, version);
+            }
+
+            internal bool Matches(Snapshot current, int version)
+            {
+                return current != null && current.Position == position && revision == version;
+            }
+        }
+
+        private void PreviewChanged(object sender, EventArgs e) { previewRevision++; }
+
+        private void DetachPreview()
+        {
+            if (editor == null) return;
+            editor.KeyPress -= LocalInput;
+            editor.TextChanged -= PreviewChanged;
+            editor.LostFocus -= PreviewChanged;
         }
 
         public IntPtr Preview
@@ -41,10 +77,15 @@ namespace Pravka
             get { return preview; }
             set
             {
-                if (editor != null) editor.KeyPress -= LocalInput;
+                DetachPreview();
                 preview = value;
                 editor = value == IntPtr.Zero ? null : Control.FromHandle(value) as TextBoxBase;
-                if (editor != null) editor.KeyPress += LocalInput;
+                if (editor != null)
+                {
+                    editor.KeyPress += LocalInput;
+                    editor.TextChanged += PreviewChanged;
+                    editor.LostFocus += PreviewChanged;
+                }
                 Invalidate();
             }
         }
@@ -75,7 +116,7 @@ namespace Pravka
 
         private void Invalidate()
         {
-            generation++; // Only the UI thread changes the editor or settings.
+            generation++; // Focus, editor and settings changes run on the UI thread.
             Interlocked.Exchange(ref pending, null);
             if (!disposed) bind.Set();
         }
@@ -109,11 +150,18 @@ namespace Pravka
             var target = Target.Current();
             if (target == null || target.Focus != preview || target.Pid != pid) return;
             var request = CreateRequest(target, null, e.KeyChar);
+            int expected = editor.SelectionStart + 1;
+            int before = previewRevision;
             editor.BeginInvoke(new Action(delegate
             {
                 if (disposed || !Current(request) || editor == null || !editor.Focused) return;
-                if (!undo && (editor.SelectionLength != 0 ||
-                    TextProtection.ProtectedInPreview(editor.Text, editor.SelectionStart))) return;
+                if (!undo)
+                {
+                    if (before == previewRevision) return;
+                    request.Point = PreviewPoint.Capture(editor.Text, expected, editor.SelectionStart,
+                        editor.SelectionLength, previewRevision);
+                    if (request.Point == null) return;
+                }
                 Enqueue(request);
             }));
         }
@@ -121,7 +169,8 @@ namespace Pravka
         private Request CreateRequest(Target target, Subscription source, char delimiter)
         {
             var options = settings;
-            return new Request { Generation = generation, Target = target, Settings = options,
+            return new Request { Generation = source == null ? generation : source.Generation,
+                Target = target, Settings = options,
                 InitialLayout = options.Layout && options.SwitchToRussian
                     ? InputLanguageSwitch.Active(target.Focus) : IntPtr.Zero,
                 Source = source, Delimiter = delimiter, Created = Environment.TickCount };
@@ -135,11 +184,16 @@ namespace Pravka
             catch (ObjectDisposedException) { } // An accessibility event was already in flight.
         }
 
+        internal static bool Fresh(int created, int now)
+        {
+            return unchecked((uint)(now - created)) < 500;
+        }
+
         private bool Current(Request req)
         {
             return !disposed && !paused && settings == req.Settings && generation == req.Generation &&
                 (req.Source == null || req.Source == active) &&
-                unchecked((uint)(Environment.TickCount - req.Created)) < 500 && req.Target.IsCurrent();
+                Fresh(req.Created, Environment.TickCount) && req.Target.IsCurrent();
         }
 
         private void NativeChange(IntPtr handle)
@@ -151,12 +205,15 @@ namespace Pravka
         private void FocusChanged()
         {
             if (disposed || paused) return;
-            try { bind.Set(); }
+            // A focus change and return to the same HWND must still cancel
+            // work already running against the previous selection.
+            try { Invalidate(); }
             catch (ObjectDisposedException) { }
         }
 
         private bool Rebind(bool allowDeferral)
         {
+            int version = generation;
             var old = active;
             active = null;
             if (old != null) old.Dispose();
@@ -185,7 +242,8 @@ namespace Pravka
                 if (field == null || field.Current.ProcessId != target.Pid) return false;
             }
             if (disposed || paused || !target.IsCurrent() || !target.Allowed(settings, pid, preview)) return false;
-            active = new Subscription(this, target, field, native);
+            if (version != generation) return false;
+            active = new Subscription(this, target, field, native, version);
             return false;
         }
 
@@ -197,13 +255,15 @@ namespace Pravka
             private readonly Target target;
             internal readonly AutomationElement Element;
             internal readonly ProtectedInput Protection = new ProtectedInput();
+            internal readonly int Generation;
             private readonly AutomationEventHandler handler;
             internal readonly IntPtr NativeHandle;
 
-            public Subscription(LiveCorrection owner, Target target, AutomationElement field, bool native)
+            public Subscription(LiveCorrection owner, Target target, AutomationElement field, bool native, int version)
             {
                 this.owner = owner;
                 this.target = target;
+                Generation = version;
                 Element = field;
                 if (native) { NativeHandle = target.Focus; return; }
                 // Chromium can send Edit, Text and Pane events for one keystroke.
@@ -229,7 +289,8 @@ namespace Pravka
 
             public void Notify(AutomationElement sender)
             {
-                if (sender == null || owner.active != this || owner.paused || owner.disposed) return;
+                if (sender == null || owner.active != this || owner.generation != Generation ||
+                    owner.paused || owner.disposed) return;
                 var req = owner.CreateRequest(target, this, '\0');
                 req.Sender = sender;
                 owner.Enqueue(req);
@@ -265,12 +326,18 @@ namespace Pravka
                     Automation.Compare(req.Sender, focused) && Current(req);
             };
             IField field;
-            Snapshot original;
+            Snapshot original = null;
             Snapshot context = null;
+            uint inputTime = 0;
+            Func<bool> writeAllowed = delegate
+            {
+                return Current(req) && (!local || (req.Point != null && req.Point.Matches(original, previewRevision))) &&
+                    Native.KeysReleased() && Native.LastInput() == inputTime;
+            };
             if (req.Source == null || req.Source.NativeHandle != IntPtr.Zero)
             {
                 if (!NativeField.Handles(req.Target.Focus)) return;
-                var native = new NativeField(req.Target.Focus, local, sentenceAllowed, req.Settings.DoubleSpace);
+                var native = new NativeField(req.Target.Focus, local, sentenceAllowed, req.Settings.DoubleSpace, writeAllowed);
                 if (req.Source == null && req.Delimiter == '\u001a')
                 {
                     var restored = native.ReadPreviewUndo();
@@ -278,7 +345,11 @@ namespace Pravka
                     return;
                 }
                 field = native;
-                if (local) original = native.Read();
+                if (local)
+                {
+                    original = native.Read();
+                    if (req.Point == null || !req.Point.Matches(original, previewRevision)) return;
+                }
                 else
                 {
                     var boundary = new AccessibleField(req.Target, req.Sender);
@@ -292,7 +363,7 @@ namespace Pravka
             else
             {
                 var accessible = new AccessibleField(req.Target, req.Sender,
-                    allowLong ? sentenceAllowed : null, req.Settings.DoubleSpace);
+                    allowLong ? sentenceAllowed : null, req.Settings.DoubleSpace, writeAllowed);
                 field = accessible;
                 original = accessible.ReadAtBoundary();
             }
@@ -314,28 +385,25 @@ namespace Pravka
             string pair = req.Settings.LearnFromUndo ? undo.Pair(original.Text, fixedText) : null;
             // Give Shift a chance to be released after a punctuation mark.
             if (".,:;!?…".IndexOf(last) >= 0 && stop.WaitOne(80)) return;
-            for (int attempt = 0; attempt < 2; attempt++)
+            // Both providers recapture the complete bounded snapshot inside
+            // Replace, then call writeAllowed again immediately before writing.
+            inputTime = Native.LastInput();
+            if (!Current(req) || !req.Target.Allowed(req.Settings, pid, preview) ||
+                !writeAllowed() || !field.Replace(original, edit)) return;
+            bool switchLanguage = InputLanguageSwitch.ShouldSwitch(req.Settings, converted, req.InitialLayout);
+            if (!switchLanguage && req.Source == null && pair == null) return;
+            // A provider can take a moment to reflect the replacement.
+            for (int read = 0; read < 4 && Current(req); read++)
             {
-                uint time = Native.LastInput();
-                if (!Current(req) || !original.IsSame(field.Read()) || !Current(req) || !Native.KeysReleased()) return;
-                if (Native.LastInput() != time) continue;
-                if (!field.Replace(original, edit)) return;
-                bool switchLanguage = InputLanguageSwitch.ShouldSwitch(req.Settings, converted, req.InitialLayout);
-                if (!switchLanguage && req.Source == null && pair == null) return;
-                // A provider can take a moment to reflect the replacement.
-                for (int read = 0; read < 4 && Current(req); read++)
+                var accepted = field.Read();
+                if (original.Confirms(accepted, edit) && Current(req))
                 {
-                    var accepted = field.Read();
-                    if (original.Confirms(accepted, edit) && Current(req))
-                    {
-                        undo.Confirmed(original, accepted, pair, Environment.TickCount);
-                        if (switchLanguage) InputLanguageSwitch.Request(req.Target, req.InitialLayout);
-                        return;
-                    }
-                    if (field is NativeField) return;
-                    Thread.Sleep(8);
+                    undo.Confirmed(original, accepted, pair, Environment.TickCount);
+                    if (switchLanguage) InputLanguageSwitch.Request(req.Target, req.InitialLayout);
+                    return;
                 }
-                return;
+                if (field is NativeField) return;
+                Thread.Sleep(8);
             }
         }
 
@@ -390,7 +458,7 @@ namespace Pravka
             if (disposed) return;
             disposed = true;
             if (events != null) events.Dispose();
-            if (editor != null) editor.KeyPress -= LocalInput;
+            DetachPreview();
             stop.Set();
         }
     }

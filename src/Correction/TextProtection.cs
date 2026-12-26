@@ -44,14 +44,23 @@ namespace Pravka
             if (text.IndexOf('@') >= 0)
                 foreach (Match mailbox in QuotedMailbox.Matches(text)) Mark(mailbox);
             foreach (Match path in PathStart.Matches(text))
-                if (!At(path.Index)) Mark(path.Index, QuoteEnd(text, path.Index));
+            {
+                if (At(path.Index)) continue;
+                int end = QuoteEnd(text, path.Index);
+                Mark(path.Index, end);
+                char open = text[path.Index];
+                if (end == text.Length && text[end - 1] != ClosingQuote(open))
+                    Continuation = open + @"C:\x ";
+            }
             for (; command.Success; command = command.NextMatch())
             {
                 if (At(command.Index)) continue;
                 char quote;
                 int end = CommandEnd(text, command.Index + command.Length, out quote);
                 Mark(command.Index, end);
-                if (end == text.Length && Continuation == null)
+                // A command outside markup owns its quoted argument, even
+                // when the argument itself contains an opening Markdown tag.
+                if (end == text.Length && (Continuation == null || quote != '\0'))
                 {
                     // Reuse CommandEnd on the next suffix, including an open
                     // quoted argument. A pending stop needs its following space.
@@ -135,7 +144,8 @@ namespace Pravka
         internal static bool ProtectedInPreview(string document, int caret)
         {
             if (caret < 1 || caret > document.Length) return true;
-            if (caret <= MarkdownProtection.HeaderEnd(document)) return true;
+            bool pending;
+            if (caret <= MarkdownProtection.HeaderEnd(document, out pending) || pending) return true;
             string prefix = document.Substring(0, caret);
             if (new TextProtection(prefix).ProtectedEnding(prefix)) return true;
             // The caret can be inside an existing inline formula whose

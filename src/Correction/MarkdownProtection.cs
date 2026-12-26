@@ -80,6 +80,15 @@ namespace Pravka
         // and a closing marker on its own line before skipping the metadata.
         internal static int HeaderEnd(string text)
         {
+            bool pending;
+            return HeaderEnd(text, out pending);
+        }
+
+        // The live veto can also recognize a key already typed at the
+        // beginning of a document before the final separator is present.
+        internal static int HeaderEnd(string text, out bool pending)
+        {
+            pending = false;
             if (text.Length == 0) return 0;
             int first = text[0] == '\ufeff' ? 1 : 0;
             if (text.Length - first < 4 || String.CompareOrdinal(text, first, "---", 0, 3) != 0 ||
@@ -101,6 +110,7 @@ namespace Pravka
                 }
                 line = NextLine(text, end);
             }
+            pending = key;
             return 0;
         }
 
