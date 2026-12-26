@@ -59,6 +59,10 @@ Get-FileHash obj\ru.bin.gz, src\Morphology\ru.bin.gz -Algorithm SHA256
 
 [ClausePunctuation.cs](src/Correction/ClausePunctuation.cs) ищет границы частей предложения при включённой пунктуации. Модуль проверяет варианты разбора слов, сохраняет имеющиеся запятые и возвращает общий результат для редактора и окна разбора. При изменении правил сопоставьте их с [академическими правилами пунктуации](https://gramota.ru/biblioteka/spravochniki/pravila-russkoy-orfografii-i-punktuatsii/znaki-prepinaniya-v-slozhnopodchinennom-predlozhenii). Добавьте примеры с пропущенными и уже расставленными запятыми в [PunctuationTests.cs](tests/PunctuationTests.cs). Проверьте пословный набор, чтобы ранняя замена в `Corrector.AddComma` не помешала разбору предложения.
 
+Для нескольких придаточных [ClauseSequence.cs](src/Correction/ClauseSequence.cs) хранит незаконченные части до появления их продолжения. Позиции запятых относятся к исходному тексту. Вносите правки с конца строки, чтобы сохранить смещения. В [ClauseSequenceTests.cs](tests/ClauseSequenceTests.cs) проверьте результат без запятых, с частью введённых запятых, при повторном разборе и при наборе.
+
+В [Fields.cs](src/Input/Fields.cs) обычные замены ограничены 56 символами. Для длинной правки `Edit.SentenceDifference` проверяет неизменность слов и вычисляет позиции запятых. Внешнему полю нужен действующий допуск из `LiveCorrection.ProcessRequest`. Сохраните повторную проверку текста, позиции курсора, разрешений и активного окна. Для RichEdit и UI Automation [Native.TypePunctuation](src/Input/Native.cs) отправляет перемещения курсора и ввод пунктуации одним пакетом. См. [LongPreviewTests.cs](tests/LongPreviewTests.cs) и [ExternalSentenceTests.cs](tests/ExternalSentenceTests.cs).
+
 ## Добавить замену
 
 Откройте [src/ru.txt](src/ru.txt) в UTF-8. Слева от знака равенства укажите правильное написание, справа — опечатки через один пробел. Каждая опечатка справа должна встречаться в словаре только один раз.
@@ -72,6 +76,10 @@ Get-FileHash obj\ru.bin.gz, src\Morphology\ru.bin.gz -Algorithm SHA256
 
 Добавляйте в словарь только однозначные замены. Например, замена `тоже` на «то же» испортит «я тоже». Для контекстного правила укажите возможное первое слово в `CanStart` и условие в `Match` в [ContextSpelling.cs](src/Correction/ContextSpelling.cs). [Corrector.cs](src/Correction/Corrector.cs) проверяет границы фразы и исключения до вызова правила.
 
+Для защиты от ложных подсказок Windows добавьте допустимые формы в [DomainLexicon.cs](src/Correction/DomainLexicon.cs). В группу существительных включайте только проверенные формы. Проверка запятых допускает такие слова без морфологического разбора. Проверьте варианты со словарём Windows и без него, а также обратное преобразование клавиш в [LayoutCorrection.cs](src/Correction/LayoutCorrection.cs).
+
+В [личных заменах](docs/guide.md#личные-замены) слева указано исходное слово, справа — результат. [PersonalReplacements.cs](src/Correction/PersonalReplacements.cs) проверяет список целиком перед сохранением. Примеры для обоих словарей и контекстных правил см. в [VocabularyTests.cs](tests/VocabularyTests.cs).
+
 При работе со словарём пригодятся справочники «Грамоты» о [наречиях и сочетаниях с предлогами](https://gramota.ru/biblioteka/spravochniki/narechie) и [частицах](https://gramota.ru/biblioteka/spravochniki/pravila-russkoy-orfografii-i-punktuatsii/sochetaniya-s-chastitsami).
 
 ## Проверить изменения
@@ -84,7 +92,7 @@ Live("Я тоже ", "Я тоже ");
 Full("на самомделе всё хорошо", "На самом деле всё хорошо.");
 ```
 
-Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\WordAnalysis.png`, `obj\Applications.png`, `obj\Updates.png` и `obj\Exclusions.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
+Пересоберите проект командой `.\build.cmd test`. Словарь встраивается в исполняемый файл. Если меняли окно, проверьте изображения `obj\Main.png`, `obj\WordAnalysis.png`, `obj\Applications.png`, `obj\Updates.png`, `obj\Exclusions.png` и `obj\PersonalReplacements.png`. В [docs/images](docs/images) хранятся выбранные иллюстрации для документации.
 
 ### Интерактивные проверки
 
@@ -98,10 +106,13 @@ Full("на самомделе всё хорошо", "На самом деле в
 | `.\obj\Tests.exe --switch` | Переход EN → RU, следующая буква, отключение переключения |
 | `.\obj\Tests.exe --approved` | Замена и смена раскладки в разрешённом процессе WinForms |
 | `.\obj\Tests.exe --uia` | Два поля WPF с переходом между ними через UI Automation |
-| `.\obj\Tests.exe --scope` | Сравнение разрешённого и другого пути, пароль, поле только для чтения, отмена и пунктуация |
+| `.\obj\Tests.exe --scope` | Разрешённый и другой путь, пароль, поле только для чтения, выделение и отмена короткой и длинной правок |
+| `.\obj\Tests.exe --long-native` | Длинная фраза в разрешённом поле WinForms, переносы, положение курсора и переход между полями |
+| `.\obj\Tests.exe --long-rich` | Те же проверки в RichEdit |
+| `.\obj\Tests.exe --long-wpf` | Те же проверки в WPF через UI Automation |
 | `.\obj\Tests.exe --tray` | Значок, открытие и закрытие окна, выход |
 
-Сценарии `--approved`, `--uia` и `--scope` сами запускают второй тестовый процесс. Список разрешений для них существует только в памяти. Для дополнительной проверки с собранным `Pravka.exe` добавьте в **«Приложения»** файл `obj\Tests.exe`, затем выполните `.\obj\Tests.exe --external`. После проверки удалите тестовый файл из списка разрешений.
+Сценарии `--approved`, `--uia`, `--scope` и `--long-*` сами запускают второй тестовый процесс. Список разрешений для них существует только в памяти. Для дополнительной проверки с собранным `Pravka.exe` добавьте в **«Приложения»** файл `obj\Tests.exe`, затем выполните `.\obj\Tests.exe --external`. После проверки удалите тестовый файл из списка разрешений.
 
 Для ручной проверки Chromium откройте локальный файл [tests/Chromium.html](tests/Chromium.html) в тестовом браузере, который вы разрешили в «Правке». Проверьте обычное поле и оба варианта `contenteditable`, затем повторите ввод после смены фокуса. Страница работает без сети. Разрешение действует для всех вкладок выбранного браузера. После проверки уберите временное разрешение.
 

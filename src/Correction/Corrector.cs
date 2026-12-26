@@ -12,6 +12,7 @@ namespace Pravka
     {
         private readonly WindowsSpelling dictionary;
         private static readonly Dictionary<string, string> Known = LoadWords();
+        private static readonly HashSet<string> Corrections = new HashSet<string>(Known.Values, StringComparer.Ordinal);
         private static readonly LayoutCorrection Layout = new LayoutCorrection(Known);
         // A partially joined phrase of N words has at most N - 1 input tokens.
         private static readonly int MaxFragments = Math.Max(ContextSpelling.MaxWords, Known.Values.Max(p => p.Count(c => c == ' ')));
@@ -41,7 +42,10 @@ namespace Pravka
         private static readonly Regex Intro = new Regex(
             @"(?:^|[.!?\r\n]\s*)(?:конечно(?: же)?|к сожалению|к счастью|во-первых|во-вторых|кстати|например|по-моему|пожалуйста)$", Insensitive);
         private static readonly Regex LastSentence = new Regex(@"[^.?!…\r\n]*$");
-        private static readonly Regex OnlyBoundary = new Regex(@"^ ?[.,!?:;…]?[ \u00a0]{0,2}\z");
+        private const string Delimiter = @"(?:[,:;…]|\.{1,3}|[!?]{1,3})";
+        private static readonly Regex OnlyBoundary = new Regex(@"^ ?" + Delimiter + @"?[ \u00a0]{0,2}\z");
+        private static readonly Regex SpaceBeforeMark = new Regex(
+            @"(?<=[а-яёА-ЯЁ]) (" + Delimiter + @")([ \u00a0]?)\z");
         private static readonly Regex RussianEnd = new Regex(@"[а-яёА-ЯЁ]$");
 
         public Corrector(WindowsSpelling windows) { dictionary = windows; }
@@ -92,6 +96,23 @@ namespace Pravka
             return previous.Value;
         }
 
+        private static bool AtCaret(string text, int end)
+        {
+            // A stray space, up to three punctuation marks and two trailing spaces.
+            return text.Length - end <= 6 && OnlyBoundary.IsMatch(text.Substring(end));
+        }
+
+        internal static string PersonalWord(string original, Settings settings)
+        {
+            if (original.Length < 2 || original.Length > 40 || settings.ProtectedWord(original)) return original;
+            string lower = original.ToLowerInvariant(), replacement;
+            if (!settings.Replacements.TryGet(lower, out replacement) || settings.ProtectedWord(replacement))
+                return original;
+            if (original == lower) return replacement;
+            if (original == original.ToUpperInvariant()) return replacement.ToUpperInvariant();
+            return original == UpperFirst(lower) ? UpperFirst(replacement) : original;
+        }
+
         private string Spell(string text, MatchCollection matches, int index, bool atStart,
             TextProtection protection, Settings settings)
         {
@@ -101,6 +122,7 @@ namespace Pravka
             bool caps = original.ToUpperInvariant() == original;
             if (original != lower && !caps && original != UpperFirst(lower)) return original;
             string fixedWord;
+            if (settings.Replacements.IsTarget(lower) || settings.Replacements.IsSource(lower)) return original;
             if (Known.TryGetValue(lower, out fixedWord))
             {
                 string previous = Previous(text, matches, index, atStart, protection, settings);
@@ -109,7 +131,8 @@ namespace Pravka
             }
             else
             {
-                if (dictionary == null || !settings.Windows || caps) return original;
+                if (dictionary == null || !settings.Windows || caps || Corrections.Contains(lower) ||
+                    DomainLexicon.Accepts(lower)) return original;
                 if (Morphology.Analyze(lower).Any(r => r.Standard && !r.Has("Abbr"))) return original;
                 if (Char.IsUpper(original[0]) && MorphContext.LikelyName(
                     Previous(text, matches, index, atStart, protection, settings))) return original;
@@ -139,7 +162,7 @@ namespace Pravka
                 return true;
             if (word == "пожалуйста") return BeforePlease.IsMatch(left);
             if (word == "что") return BeforeChto.IsMatch(left) && !WaitAfterChto.IsMatch(left);
-            if (word == "как" || word == "когда" || word == "где" || word == "куда" ||
+            if (word == "когда" || word == "где" || word == "куда" ||
                 word == "почему" || word == "сколько" || word == "зачем" || word == "кто")
                 return BeforeQuestionWord.IsMatch(left);
             // Do not insert a comma before the next word disambiguates "за то, что".
@@ -147,7 +170,7 @@ namespace Pravka
             if (word == "но" || word == "однако") return true;
             if (word == "а") return !Regex.IsMatch(left, @"\b(?:буква|букву|литера|группа|класс|пункт|вариант|план|точка|точки|точку|витамин|категория)$", Insensitive);
             if (word == "чтобы") return !Regex.IsMatch(left, @"\b(?:лишь|только|не|вместо|и|а|но|то|того|тем|что|или)$", Insensitive);
-            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь|лишь|что|случае|разве|ну|или|когда|хотя)$", Insensitive);
+            if (word == "если") return !Regex.IsMatch(left, @"\b(?:даже|только|особенно|и|а|но|ведь|лишь|что|чтобы|как|случае|разве|ну|или|либо|когда|хотя|ни)$", Insensitive);
             // Wait for the rest of «хотя бы», «в который раз» and relative clauses.
             return false;
         }
@@ -176,6 +199,18 @@ namespace Pravka
             return pos == input.Length ? result.ToString() : null;
         }
 
+        private static bool HasReflexiveTarget(MatchCollection matches, int first)
+        {
+            for (int k = first + 1; k < matches.Count && k <= first + 2; k++)
+            {
+                string word = matches[k].Value, replacement;
+                if (ReflexiveVerbs.IsTarget(word) || (word.EndsWith("тса", StringComparison.OrdinalIgnoreCase) &&
+                    Known.TryGetValue(word.ToLowerInvariant(), out replacement) && ReflexiveVerbs.IsTarget(replacement)))
+                    return true;
+            }
+            return false;
+        }
+
         private string FindPhrase(string text, MatchCollection matches, int first,
             bool whole, bool atStart, Settings settings, TextProtection protection, out int last)
         {
@@ -184,11 +219,8 @@ namespace Pravka
             string key = "";
             int start = matches[first].Index, end = start;
             string initial = matches[first].Value.ToLowerInvariant();
-            bool contextual = ContextSpelling.CanStart(initial);
             // Avoid parsing every word as a possible subject or modal verb.
-            if (!contextual)
-                for (int k = first + 1; k < matches.Count && k <= first + 2; k++)
-                    if (ReflexiveVerbs.IsTarget(matches[k].Value)) { contextual = true; break; }
+            bool contextual = ContextSpelling.CanStart(initial) || HasReflexiveTarget(matches, first);
             if (!contextual && !PhraseStarts.Contains(initial.Replace('ё', 'е'))) return null;
             bool clause = false;
             string leading = null;
@@ -205,13 +237,16 @@ namespace Pravka
                 end = part.Index + part.Length;
                 string original = part.Value, lower = j == first ? initial : original.ToLowerInvariant();
                 if (original != lower && original != UpperFirst(lower) && original != original.ToUpperInvariant()) break;
-                if (settings.ProtectedWord(original) || protection.At(part.Index)) break;
-                // In the editor, apply a known typo in the governor before
-                // checking agreement, as happens naturally while typing.
+                if (settings.ProtectedWord(original) || protection.At(part.Index) ||
+                    settings.Replacements.IsSource(lower)) break;
+                // In the editor, fix a misspelt governor or subject first,
+                // just as when the user types one word at a time.
                 string replacement;
                 if (whole && contextual && j == first && Known.TryGetValue(initial, out replacement) &&
-                    ReflexiveVerbs.CanStart(replacement) && !settings.ProtectedWord(replacement))
-                    leading = Spell(text, matches, first, atStart, protection, settings);
+                    !settings.ProtectedWord(replacement) &&
+                    (ReflexiveVerbs.CanStart(replacement) ||
+                     (replacement.IndexOf(' ') < 0 && HasReflexiveTarget(matches, first))))
+                    leading = PersonalWord(Spell(text, matches, first, atStart, protection, settings), settings);
                 key += lower.Replace('ё', 'е');
                 if (j == first || (!whole && j != matches.Count - 1)) continue;
 
@@ -219,6 +254,16 @@ namespace Pravka
                 {
                     string fragment = leading == null ? text.Substring(start, end - start) :
                         leading + text.Substring(start + initial.Length, end - start - initial.Length);
+                    // Resolve a known typo before checking «завещай процес»
+                    // or «должен заверщится». Leave personal choices intact.
+                    if (Known.TryGetValue(lower, out replacement) && !settings.ProtectedWord(replacement) &&
+                        ((j == first + 1 && ContextSpelling.IsEndCommand(initial)) ||
+                         (ReflexiveVerbs.IsTarget(replacement) && replacement.IndexOf(' ') < 0 &&
+                          !settings.Replacements.IsSource(replacement) && !settings.Replacements.IsTarget(replacement))))
+                    {
+                        string corrected = Spell(text, matches, j, atStart, protection, settings);
+                        fragment = fragment.Substring(0, fragment.Length - original.Length) + PersonalWord(corrected, settings);
+                    }
                     string correction = ContextSpelling.Match(fragment, text, start, end, atStart, whole, settings);
                     if (correction != null)
                     {
@@ -249,6 +294,21 @@ namespace Pravka
                 best = restored;
                 last = j;
             }
+            // A personal target may give its neighbour context, but the
+            // phrase rule must not replace the target itself (e.g. «он стл»).
+            if (best != null && settings.Replacements != PersonalReplacements.Empty)
+            {
+                for (int k = first; k <= last; k++)
+                {
+                    string token = matches[k].Value;
+                    if (settings.Replacements.IsTarget(token.ToLowerInvariant()) &&
+                        !Word.Matches(best).Cast<Match>().Any(m => m.Value == token))
+                    {
+                        last = first;
+                        return null;
+                    }
+                }
+            }
             return best;
         }
 
@@ -258,6 +318,17 @@ namespace Pravka
             char space = prefix[prefix.Length - 1];
             if (space != ' ' && space != '\u00a0') return prefix;
             string left = prefix.Substring(0, prefix.Length - 1);
+            // A following word distinguishes a question from «как раз»,
+            // «как минимум» or a comparison without a subordinate clause.
+            if (left.Length > 4 && left.EndsWith("как", StringComparison.OrdinalIgnoreCase) &&
+                Space(left[left.Length - 4]) && !settings.ProtectedWord("как") &&
+                word != "раз" && word != "минимум" && word != "максимум" && word != "будто" && word != "угодно" &&
+                word != "есть" && word != "ни")
+            {
+                var governor = BeforeQuestionWord.Match(left.Substring(0, left.Length - 4));
+                if (governor.Success && !settings.ProtectedWord(governor.Value))
+                    return prefix.Insert(left.Length - 4, ",");
+            }
             if (word != "угодно" && word != "попало" && left.Length > 4 &&
                 left.EndsWith("что", StringComparison.OrdinalIgnoreCase) && Space(left[left.Length - 4]) &&
                 !settings.ProtectedWord("что"))
@@ -306,7 +377,8 @@ namespace Pravka
             return Apply(text, settings, whole, startsAtBeginning, out converted);
         }
 
-        public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted)
+        public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted,
+            bool allowLong = false)
         {
             converted = false;
             if (String.IsNullOrEmpty(text)) return text;
@@ -316,6 +388,21 @@ namespace Pravka
                 string mapped = Layout.Apply(text, settings, dictionary, whole, startsAtBeginning, protection);
                 converted = mapped != text;
                 text = mapped;
+            }
+            // Resolve explicit pairs before looking for a phrase, so the button
+            // and typing see the same neighbours. A live pass must never revisit
+            // an earlier word, which the user might have just restored.
+            bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
+            if (personal)
+            {
+                string mapped = Word.Replace(text, m => (!startsAtBeginning && m.Index == 0) ||
+                    (!whole && !AtCaret(text, m.Index + m.Length)) || protection.At(m.Index)
+                    ? m.Value : PersonalWord(m.Value, settings));
+                if (mapped != text)
+                {
+                    text = mapped;
+                    protection = new TextProtection(text);
+                }
             }
             var output = new StringBuilder(text.Length + 8);
             int consumed = 0;
@@ -333,7 +420,7 @@ namespace Pravka
                     i = lastPart;
                 }
                 int end = matches[i].Index + matches[i].Length;
-                bool last = text.Length - end <= 4 && OnlyBoundary.IsMatch(text.Substring(end));
+                bool last = AtCaret(text, end);
                 if (!whole && !last) continue;
                 processedLast = last;
                 output.Append(text, consumed, m.Index - consumed);
@@ -342,6 +429,10 @@ namespace Pravka
                 string before = output.ToString(offset, output.Length - offset);
                 bool protect = settings.ProtectedWord(m.Value);
                 string word = phrase ?? (protect ? m.Value : Spell(text, matches, i, startsAtBeginning, protection, settings));
+                // An automatic correction can yield a personal key. Resolve it
+                // now, once, instead of changing the result on a second click.
+                if (personal && word != m.Value)
+                    word = Word.Replace(word, part => PersonalWord(part.Value, settings));
                 bool truncated = offset > 0 || !startsAtBeginning;
                 string context = truncated ? "~" + before : before;
                 if (settings.Punctuation)
@@ -359,11 +450,11 @@ namespace Pravka
             string result = output.ToString();
             bool finish = settings.Punctuation && processedLast;
             if (finish)
-                result = Regex.Replace(result, @"(?<=[а-яёА-ЯЁ]) ([.,!?;:])([ \u00a0]?)\z", "$1$2");
+                result = SpaceBeforeMark.Replace(result, "$1$2");
             bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
             bool statement = false;
             if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))
-                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement);
+                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement, allowLong);
             return finish && (whole || doubleSpace) ? Finish(result, doubleSpace, statement) : result;
         }
     }

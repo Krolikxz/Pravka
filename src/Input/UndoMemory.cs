@@ -13,7 +13,7 @@ namespace Pravka
         private const int Capacity = 32, LearnWindow = 5000;
         // Punctuation keys inside a Latin token can be letters, as in Rjhf,km.
         private static readonly Regex LastWord = new Regex(
-            @"(?:[а-яёА-ЯЁ]+|[a-zA-Z][a-zA-Z.,;:'""\[\]{}<>]*[a-zA-Z])(?=[ .,!?;:\u00a0]+\z)");
+            @"(?:[а-яёА-ЯЁ]+|[a-zA-Z][a-zA-Z.,;:'""\[\]{}<>]*[a-zA-Z])(?=[ .,!?…;:\u00a0]+\z)");
         private readonly HMACSHA256 hash = new HMACSHA256();
         private readonly Queue<string> ignored = new Queue<string>();
         private string before, after, replacement;

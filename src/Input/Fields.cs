@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -7,11 +8,18 @@ using System.Windows.Automation.Text;
 
 namespace Pravka
 {
-    // Keep only enough context for a word and the preceding clause. Capture twice
-    // so a slow Windows spell checker cannot apply an edit to a newer message.
+    // Capture twice so a slow spell checker cannot edit a newer message.
+    // The larger window is reserved for a completed sentence in an eligible field.
     internal sealed class Snapshot
     {
         internal const int Limit = 192;
+        internal const int SentenceLimit = 1024;
+        internal static bool SentenceEnd(char last, char previous, bool doubleSpace)
+        {
+            if (".!?…".IndexOf(last) >= 0) return true;
+            return Edit.Space(last) && (".!?…".IndexOf(previous) >= 0 ||
+                (doubleSpace && Edit.Space(previous)));
+        }
         public readonly string Text;
         public readonly bool AtStart;
         public readonly int Position;
@@ -47,7 +55,18 @@ namespace Pravka
     internal sealed class Edit
     {
         public readonly string OldText, NewText;
-        private Edit(string oldText, string newText) { OldText = oldText; NewText = newText; }
+        // Offsets are relative to OldText. No word is ever retyped by the
+        // accessibility provider when applying a long punctuation edit.
+        internal readonly int[] CommaOffsets;
+        internal readonly char Ending;
+        internal bool LongPunctuation { get { return CommaOffsets != null; } }
+        private Edit(string oldText, string newText, int[] commas = null, char ending = '\0')
+        {
+            OldText = oldText;
+            NewText = newText;
+            CommaOffsets = commas;
+            Ending = ending;
+        }
 
         public static Edit Difference(string before, string after)
         {
@@ -60,12 +79,57 @@ namespace Pravka
             return new Edit(oldPart, newPart);
         }
 
+        private static bool Russian(char c) { return (c >= 'А' && c <= 'я') || c == 'ё' || c == 'Ё'; }
+        internal static bool Space(char c) { return c == ' ' || c == '\u00a0'; }
+
+        // Never extend a spelling or layout edit. The only long replacement
+        // permitted inserts commas between intact Russian words,
+        // optionally completing the same two-space ending as Corrector.Finish.
+        internal static Edit SentenceDifference(string before, string after)
+        {
+            var ordinary = Difference(before, after);
+            if (ordinary != null || before == after || before.Length > Snapshot.SentenceLimit) return ordinary;
+            int first = 0;
+            while (first < before.Length && first < after.Length && before[first] == after[first]) first++;
+            if (first == 0 || first >= before.Length || first >= after.Length || after[first] != ',' ||
+                after.Length - first > Snapshot.SentenceLimit) return null;
+
+            int end = before.Length;
+            while (end > first && Space(before[end - 1])) end--;
+            bool doubleSpace = before.Length - end == 2 && end > first && Russian(before[end - 1]);
+            if (!doubleSpace && (end == first || ".!?…".IndexOf(before[end - 1]) < 0)) return null;
+            while (end > first && ".!?…".IndexOf(before[end - 1]) >= 0) end--;
+            int next = first;
+            var commas = new List<int>();
+            for (int i = first; i < end; i++)
+            {
+                char c = before[i];
+                if (!Russian(c) && c != ',' && !Space(c)) return null;
+                if (next < after.Length && after[next] == ',' && Space(c) && Russian(before[i - 1]) &&
+                    i + 1 < end && Russian(before[i + 1]))
+                {
+                    commas.Add(i - first);
+                    next++;
+                }
+                if (next >= after.Length || after[next++] != c) return null;
+            }
+            string tail = after.Substring(next);
+            char ending = '\0';
+            if (tail != before.Substring(end))
+            {
+                if (!doubleSpace || (tail != ". " && tail != "? ")) return null;
+                ending = tail[0];
+            }
+            if (commas.Count == 0 || commas[0] != 0) return null;
+            return new Edit(before.Substring(first), after.Substring(first), commas.ToArray(), ending);
+        }
+
         private static bool Simple(string part, bool source)
         {
             if (part.Length == 0 || part.Length > 56) return false;
             foreach (char c in part)
             {
-                if ((c >= 'А' && c <= 'я') || "ёЁ \u00a0,.?!:;-".IndexOf(c) >= 0) continue;
+                if ((c >= 'А' && c <= 'я') || "ёЁ \u00a0,.?!…:;-".IndexOf(c) >= 0) continue;
                 if (source && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                     "`~[]{}'\"<>".IndexOf(c) >= 0)) continue;
                 return false;
@@ -138,12 +202,24 @@ namespace Pravka
     internal sealed class NativeField : IField
     {
         private const uint GetSel = 0xb0, SetSel = 0xb1, GetLine = 0xc4, LineFromChar = 0xc9,
-            LineIndex = 0xbb, ReplaceSel = 0xc2, PasswordChar = 0xd2, GetLimit = 0xd5, GetLength = 0xe;
+            LineIndex = 0xbb, LineLength = 0xc1, ReplaceSel = 0xc2, PasswordChar = 0xd2, GetLimit = 0xd5, GetLength = 0xe;
         private const int EsPassword = 0x20, EsReadOnly = 0x800, EsNumber = 0x2000;
         private const int MaxLine = 2048;
         private readonly IntPtr handle;
+        private readonly bool preview;
+        private readonly Func<bool> sentenceAllowed;
+        private readonly bool doubleSpace;
+        private static readonly int OwnPid = Process.GetCurrentProcess().Id;
 
-        public NativeField(IntPtr hwnd) { handle = hwnd; }
+        public NativeField(IntPtr hwnd, bool preview = false, Func<bool> sentenceAllowed = null, bool doubleSpace = true)
+        {
+            handle = hwnd;
+            this.preview = preview;
+            this.sentenceAllowed = sentenceAllowed;
+            this.doubleSpace = doubleSpace;
+        }
+
+        private bool CanExtend() { return sentenceAllowed != null ? sentenceAllowed() : preview; }
 
         public static bool Handles(IntPtr hwnd)
         {
@@ -180,6 +256,8 @@ namespace Pravka
 
         internal bool Editable()
         {
+            uint owner;
+            if (preview && (Native.GetWindowThreadProcessId(handle, out owner) == 0 || owner != OwnPid)) return false;
             return Native.IsWindowUnicode(handle) && Native.IsWindowEnabled(handle) &&
                 (Native.GetWindowLong(handle, -16) & (EsPassword | EsReadOnly | EsNumber)) == 0 &&
                 Message(PasswordChar, 0, IntPtr.Zero) == 0;
@@ -201,7 +279,8 @@ namespace Pravka
                 if (!previewUndo || end - start > 56) return null;
                 start = end;
             }
-            int line = (int)Message(LineFromChar, start, IntPtr.Zero);
+            // A delimiter can be the last character before a soft wrap.
+            int line = (int)Message(LineFromChar, preview || sentenceAllowed != null ? start - 1 : start, IntPtr.Zero);
             int first = (int)Message(LineIndex, line, IntPtr.Zero);
             int column = start - first;
             if (line < 0 || first < 0 || column <= 0 || column > MaxLine) return null;
@@ -211,15 +290,36 @@ namespace Pravka
                 Marshal.WriteInt16(data, MaxLine);
                 int count = (int)Message(GetLine, line, data);
                 if (count < column || count > MaxLine) return null;
-                int length = Math.Min(column, Snapshot.Limit);
+                char last = (char)Marshal.ReadInt16(data, (column - 1) * 2);
+                char prior = column > 1 ? (char)Marshal.ReadInt16(data, (column - 2) * 2) : '\0';
+                bool wrappedSpace = column == 1 && Edit.Space(last);
+                bool extend = (wrappedSpace || Snapshot.SentenceEnd(last, prior, doubleSpace)) && CanExtend();
+                int limit = extend && !wrappedSpace ? Snapshot.SentenceLimit : Snapshot.Limit;
+                int length = Math.Min(column, limit);
                 string text = Marshal.PtrToStringUni(IntPtr.Add(data, 2 * (column - length)), length);
-                // A wrapped line in a multiline edit is not necessarily a sentence start.
-                bool beginning = first == 0 && length == column;
-                if (first > 0 && length == column && line > 0)
+                // Adjacent display lines share the same logical line only
+                // when no CR/LF separates their character offsets.
+                bool beginning = length == column;
+                while (beginning && first > 0 && line > 0)
                 {
                     int previous = (int)Message(LineIndex, line - 1, IntPtr.Zero);
-                    int previousLength = (int)Message(0xc1, previous, IntPtr.Zero); // EM_LINELENGTH
-                    beginning = previous >= 0 && previousLength >= 0 && previous + previousLength < first;
+                    if (previous < 0 || previous >= first) return null;
+                    int previousLength = (int)Message(LineLength, previous, IntPtr.Zero);
+                    if (previousLength < 0 || previousLength > first - previous) return null;
+                    if (previousLength < first - previous) break;
+                    if (!extend || text.Length == limit) { beginning = false; break; }
+                    if (previousLength > MaxLine) return null;
+                    Marshal.WriteInt16(data, MaxLine);
+                    if (Message(GetLine, --line, data) != previousLength) return null;
+                    // A lone space on this line can end a word or a sentence.
+                    // Check the adjacent character before increasing the limit.
+                    if (wrappedSpace && text.Length == 1 &&
+                        Snapshot.SentenceEnd(last, (char)Marshal.ReadInt16(data, (previousLength - 1) * 2), doubleSpace))
+                        limit = Snapshot.SentenceLimit;
+                    int take = Math.Min(previousLength, limit - text.Length);
+                    text = Marshal.PtrToStringUni(IntPtr.Add(data, 2 * (previousLength - take)), take) + text;
+                    beginning = take == previousLength;
+                    first = previous;
                 }
                 return new Snapshot(text, beginning, start, "native");
             }
@@ -228,6 +328,9 @@ namespace Pravka
 
         public bool Replace(Snapshot snapshot, Edit edit)
         {
+            uint inputTime = edit.LongPunctuation && !preview ? Native.LastInput() : 0;
+            if (edit.LongPunctuation && (!CanExtend() || !snapshot.IsSame(Read()) ||
+                !snapshot.Text.EndsWith(edit.OldText, StringComparison.Ordinal))) return false;
             int caret = snapshot.Position, from = caret - edit.OldText.Length;
             if (from < 0) return false;
             int growth = edit.NewText.Length - edit.OldText.Length;
@@ -238,6 +341,16 @@ namespace Pravka
             }
             int start, end;
             if (!Selection(out start, out end) || start != caret || end != caret) return false;
+            if (edit.LongPunctuation && !preview)
+            {
+                var name = new StringBuilder(160);
+                if (Native.GetClassName(handle, name, name.Capacity) == 0) return false;
+                if (!CanExtend() || !Editable() || !Native.KeysReleased() || Native.LastInput() != inputTime ||
+                    !Selection(out start, out end) || start != caret || end != caret) return false;
+                // Replacing an entire RichEdit selection would lose formatting.
+                if (name.ToString().IndexOf("RICHEDIT", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return Native.TypePunctuation(edit, handle, inputTime);
+            }
             IntPtr replacement = Marshal.StringToHGlobalUni(edit.NewText);
             try
             {
@@ -256,11 +369,16 @@ namespace Pravka
     {
         private readonly Target target;
         private readonly AutomationElement source;
-        private TextPatternRange caret;
-        public AccessibleField(Target target, AutomationElement source)
+        private readonly Func<bool> sentenceAllowed;
+        private readonly bool doubleSpace;
+        private TextPatternRange caret, originalCaret;
+        public AccessibleField(Target target, AutomationElement source, Func<bool> sentenceAllowed = null,
+            bool doubleSpace = true)
         {
             this.target = target;
             this.source = source;
+            this.sentenceAllowed = sentenceAllowed;
+            this.doubleSpace = doubleSpace;
         }
 
         internal static bool IsEditorCandidate(ControlType type)
@@ -276,13 +394,24 @@ namespace Pravka
         private const TextPatternRangeEndpoint Start = TextPatternRangeEndpoint.Start;
         private const TextPatternRangeEndpoint End = TextPatternRangeEndpoint.End;
 
-        private bool EndsAtBoundary(TextPatternRange document)
+        private bool EndsAtBoundary(TextPatternRange document, out bool complete)
         {
+            complete = false;
             var tail = caret.Clone();
             if (tail.MoveEndpointByUnit(Start, TextUnit.Character, -1) != -1 ||
                 tail.CompareEndpoints(Start, document, Start) < 0) return false;
             string value = tail.GetText(2);
-            return value != null && value.Length == 1 && LiveCorrection.IsDelimiter(value[0]);
+            if (value == null || value.Length != 1 || !LiveCorrection.IsDelimiter(value[0])) return false;
+            char previous = '\0';
+            if (sentenceAllowed != null && Edit.Space(value[0]) &&
+                tail.MoveEndpointByUnit(Start, TextUnit.Character, -1) == -1 &&
+                tail.CompareEndpoints(Start, document, Start) >= 0)
+            {
+                var pair = tail.GetText(3);
+                if (pair != null && pair.Length == 2 && pair[1] == value[0]) previous = pair[0];
+            }
+            complete = Snapshot.SentenceEnd(value[0], previous, doubleSpace);
+            return true;
         }
 
         internal static TextPattern FocusedText(Target target, out AutomationElement element)
@@ -348,7 +477,8 @@ namespace Pravka
         public bool AtBoundary()
         {
             var document = FocusedDocument();
-            return document != null && EndsAtBoundary(document);
+            bool complete;
+            return document != null && EndsAtBoundary(document, out complete);
         }
 
         public Snapshot ReadAtBoundary() { return Read(true); }
@@ -357,17 +487,22 @@ namespace Pravka
         private Snapshot Read(bool requireBoundary)
         {
             var document = FocusedDocument();
-            if (document == null || (requireBoundary && !EndsAtBoundary(document))) return null;
+            if (document == null) return null;
+            bool complete;
+            if (!EndsAtBoundary(document, out complete) && requireBoundary) return null;
+            int limit = complete && sentenceAllowed != null && sentenceAllowed()
+                ? Snapshot.SentenceLimit : Snapshot.Limit;
             var range = caret.Clone();
-            if (range.MoveEndpointByUnit(Start, TextUnit.Character, -Snapshot.Limit) >= 0) return null;
+            if (range.MoveEndpointByUnit(Start, TextUnit.Character, -limit) >= 0) return null;
             // Some Chromium providers move past the beginning of a contenteditable
             // into other controls. Clamp the range before requesting any text.
             int offset = range.CompareEndpoints(Start, document, Start);
             if (offset < 0) range.MoveEndpointByRange(Start, document, Start);
             if (range.CompareEndpoints(Start, document, Start) < 0 ||
                 range.CompareEndpoints(End, document, End) > 0) return null;
-            string text = range.GetText(Snapshot.Limit + 1);
-            if (String.IsNullOrEmpty(text) || text.Length > Snapshot.Limit) return null;
+            string text = range.GetText(limit + 1);
+            if (String.IsNullOrEmpty(text) || text.Length > limit) return null;
+            if (requireBoundary) originalCaret = caret.Clone();
             int[] id = source.GetRuntimeId();
             if (id == null || id.Length == 0) return null;
             return new Snapshot(text, offset <= 0, text.Length, String.Join(".", id));
@@ -376,8 +511,11 @@ namespace Pravka
         public bool Replace(Snapshot snapshot, Edit change)
         {
             uint time = Native.LastInput();
+            if (change.LongPunctuation && (originalCaret == null || sentenceAllowed == null ||
+                !sentenceAllowed() || !snapshot.IsSame(Read()))) return false;
             var document = FocusedDocument();
             if (document == null) return false;
+            if (change.LongPunctuation && caret.CompareEndpoints(Start, originalCaret, Start) != 0) return false;
             var suffix = caret.Clone();
             if (suffix.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character,
                     -change.OldText.Length) != -change.OldText.Length ||
@@ -386,9 +524,10 @@ namespace Pravka
             // Submit selection and Unicode text as one input batch. Never send
             // Enter, delete, Ctrl+A, or a clipboard command to another application.
             AutomationElement focused;
-            return FocusedText(target, out focused) != null && Automation.Compare(source, focused) &&
-                target.IsCurrent() && Native.KeysReleased() && Native.LastInput() == time &&
-                Native.TypeReplacement(change);
+            if (FocusedText(target, out focused) == null || !Automation.Compare(source, focused) ||
+                (change.LongPunctuation && !sentenceAllowed()) || !target.IsCurrent() ||
+                !Native.KeysReleased() || Native.LastInput() != time) return false;
+            return change.LongPunctuation ? Native.TypePunctuation(change, target.Focus, time) : Native.TypeReplacement(change);
         }
     }
 }

@@ -255,6 +255,12 @@ namespace Pravka
             if (args.Length != 0 && args[0] == "--switch") return Interactive.SwitchLanguage(false);
             if (args.Length != 0 && args[0] == "--external") return Interactive.SwitchLanguage(true);
             if (args.Length != 0 && args[0] == "--approved") return Interactive.ApprovedEditor("--external");
+            if (args.Length != 0 && args[0] == "--long-native") return Interactive.ApprovedEditor("--long-native-editor");
+            if (args.Length != 0 && args[0] == "--long-native-editor") return Interactive.LongNativeEditor();
+            if (args.Length != 0 && args[0] == "--long-rich") return Interactive.ApprovedEditor("--long-rich-editor");
+            if (args.Length != 0 && args[0] == "--long-rich-editor") return Interactive.LongNativeEditor(true);
+            if (args.Length != 0 && args[0] == "--long-wpf") return Interactive.ApprovedEditor("--long-wpf-editor");
+            if (args.Length != 0 && args[0] == "--long-wpf-editor") return Interactive.LongWpfEditor();
             if (args.Length != 0 && args[0] == "--scope")
                 return Interactive.ApprovedEditor("--fields-editor") | Interactive.ApprovedEditor("--denied-editor");
             if (args.Length != 0 && args[0] == "--fields-editor") return Interactive.Fields(true);
@@ -275,6 +281,9 @@ namespace Pravka
             SentenceAnalysisChecks();
             SyntaxChecks();
             PunctuationChecks();
+            ClauseSequenceChecks();
+            LongPreviewChecks();
+            ExternalSentenceChecks();
             ConjunctionChecks();
             Language();
             Context();
@@ -286,6 +295,8 @@ namespace Pravka
             LayoutAndCase();
             PhraseSpacing();
             BuiltInDictionary();
+            VocabularyChecks();
+            PersonalChecks();
             InControl(new TextBox());
             InControl(new RichTextBox());
             using (var box = new TextBox { PasswordChar = '*', Text = "превет " })
@@ -299,6 +310,7 @@ namespace Pravka
                 Console.WriteLine("Windows example: автмообиль -> " + spelling.Suggest("автмообиль"));
                 Equal("слово", spelling.Suggest("слово"), "valid word");
                 var combined = new Corrector(spelling);
+                VocabularyWithWindows(combined);
                 foreach (string sentence in new[] { "При доборе сотрудников.", "Партия закончилась патом.",
                     "Ветер отвеет мякину.", "Увидел Александра Друзя.", "Мы стали сильнее." })
                     Equal(sentence, combined.Apply(sentence, defaults, true, true), "morphology + Windows " + sentence);
@@ -350,12 +362,15 @@ namespace Pravka
                 Render(update, "Updates");
                 Render(new AppSelection(new Settings()), "Applications");
                 Render(new Exclusions(new Settings()), "Exclusions");
+                RenderPersonal();
                 var readings = Morphology.Analyze("стали");
                 Render(new WordAnalysis("стали", readings, MorphContext.Preferred(readings, "из", null)), "WordAnalysis");
                 Render(new SentenceAnalysis(SentenceSyntax.Explain("Новая программа работают.", new Settings())),
                     "SentenceAnalysis");
                 Render(new SentenceAnalysis(SentenceSyntax.Explain("Книга которую ты дал лежит на столе.", new Settings())),
                     "ClausePunctuation");
+                Render(new SentenceAnalysis(SentenceSyntax.Explain(LongSentence.Replace(",", "") + ".", defaults)),
+                    "LongSentence");
             }
             Console.WriteLine("Checks: " + total + ", failures: " + failures);
             return failures == 0 ? 0 : 1;

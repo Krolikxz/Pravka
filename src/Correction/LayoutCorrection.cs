@@ -20,6 +20,7 @@ namespace Pravka
              "hello world this that what where here when how have just test code " +
              "windows office google github telegram python email file user time " +
              "home help open save word data text good thanks please love work " +
+             "key next exe xfn bpb git npm cli sql vpn sdk api json xml css js " +
              "qwerty asdf asdfgh admin login password").Split(' '), StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> words = new HashSet<string>(StringComparer.Ordinal);
 
@@ -84,6 +85,15 @@ namespace Pravka
             // try interpreting the last key as a letter, as in "k.,k." (люблю).
             for (int end = body; end <= b && end <= body + 1; end++)
             {
+                // A period can also be the Russian key «ю». Do not try it as
+                // another letter if the stem is already an English word.
+                if (end > body && body - a >= 2)
+                {
+                    string stem = token.Substring(a, body - a);
+                    if (English.Contains(stem) || (options.Windows && dictionary != null &&
+                        Regex.IsMatch(stem, @"\A[A-Za-z]+\z") && dictionary.IsEnglish(stem.ToLowerInvariant())))
+                        return token;
+                }
                 string candidate = Candidate(token.Substring(a, end - a), options, dictionary);
                 if (candidate != null) return token.Substring(0, a) + candidate + token.Substring(end);
             }

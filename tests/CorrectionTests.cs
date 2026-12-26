@@ -502,6 +502,7 @@ namespace Pravka
                     Equal(parts[0], engine.Apply(parts[0], options, true, true), "unchanged " + parts[0]);
                     foreach (string word in parts[1].Split(' '))
                     {
+                        Equal(parts[0], engine.Apply(word, options, true, true), "manual " + word);
                         Equal(parts[0] + " ", engine.Apply(word + " ", options, false, true), word);
                         Equal(true, Edit.Difference(word + " ", parts[0] + " ") != null, "applicable " + word);
                         count++;

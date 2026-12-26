@@ -24,7 +24,8 @@ namespace Pravka
             using (var timer = new Timer { Interval = 100 })
             {
                 int ticks = 0;
-                timer.Tick += delegate { if (child.HasExited || ++ticks == 140) context.ExitThread(); };
+                int timeout = mode.StartsWith("--long-", StringComparison.Ordinal) ? 220 : 180;
+                timer.Tick += delegate { if (child.HasExited || ++ticks == timeout) context.ExitThread(); };
                 timer.Start();
                 Application.Run(context);
                 return child.HasExited ? child.ExitCode : 1;
@@ -43,12 +44,14 @@ namespace Pravka
                 var readOnly = new TextBox { ReadOnly = true, Dock = DockStyle.Top };
                 var second = new TextBox { Multiline = true, Dock = DockStyle.Top, Height = 44 };
                 window.Controls.AddRange(new Control[] { second, readOnly, password, normal });
-                var fields = new[] { normal, normal, password, readOnly, second, normal, normal, normal };
+                string longText = Tests.LongSentence.Replace(",", "") + ".";
+                var fields = new[] { normal, normal, password, readOnly, second, normal, normal, normal,
+                    password, readOnly, second, normal, normal };
                 var input = new[] { "превет ", "превет ", "превет ", "превет ", "на самомделе ",
-                    "В смысле  ", "Rjhf,", "Карабль!" };
+                    "В смысле  ", "Rjhf,", "Карабль!", longText, longText, longText, longText, longText };
                 var expected = new[] { "Привет ", "превет ", "превет ", "превет ", "На самом деле ",
-                    "В смысле? ", "Rjhf,", "Корабль!" };
-                int step = 0, failures = 0;
+                    "В смысле? ", "Rjhf,", "Корабль!", longText, longText, longText, Tests.LongSentence + ".", longText };
+                int step = 0, failures = 0, startupTicks = 0, focusedTicks = 0;
                 bool verify = false;
                 window.Shown += delegate { window.Activate(); normal.Focus(); timer.Start(); };
                 timer.Tick += delegate
@@ -58,24 +61,34 @@ namespace Pravka
                     if (!box.Focused || target == null || target.Window != window.Handle ||
                         target.Focus != box.Handle || !Native.KeysReleased())
                     {
+                        if (step == 0 && !verify && ++startupTicks < 16) return;
                         Console.WriteLine("Stopped: field test lost focus.");
                         window.Close();
                         return;
                     }
+                    // The Windows focus notification precedes the asynchronous
+                    // subscription in the parent process.
+                    if (step == 0 && !verify && ++focusedTicks < 4) return;
                     if (!verify)
                     {
-                        if (step == 1 && permitted) box.Undo();
+                        if ((step == 1 || step == 12) && permitted) box.Undo();
                         else
                         {
                             box.Text = input[step];
-                            box.Select(box.TextLength, 0);
+                            if (step == 10) box.Select(0, box.TextLength);
+                            else box.Select(box.TextLength, 0);
                         }
                         verify = true;
                         return;
                     }
                     bool ok = box.Text == (permitted ? expected[step] : input[step]);
                     Console.WriteLine("Allowed={0} case {1}: {2}", permitted, step + 1, ok ? "OK" : "FAIL");
-                    if (!ok) failures++;
+                    if (!ok)
+                    {
+                        Console.WriteLine("Observed length {0}, selection {1}, undo {2}",
+                            box.TextLength, box.SelectionLength, box.CanUndo);
+                        failures++;
+                    }
                     verify = false;
                     if (++step == fields.Length) window.Close();
                     else fields[step].Focus();
@@ -266,7 +279,8 @@ namespace Pravka
                 if (step > 0 && !moved)
                 {
                     IntPtr active = InputLanguageSwitch.Active(handle);
-                    Console.WriteLine("WPF {0}: [{1}] HKL={2:X8}", step, box.Text, active.ToInt64());
+                    Console.WriteLine("WPF {0}: {1} HKL={2:X8}", step,
+                        box.Text == expected[step - 1] ? "OK" : "FAIL", active.ToInt64());
                     if (active != (step > input.Length - 2 ? ru : english.Handle)) failures++;
                     if (box.Text != expected[step - 1]) failures++;
                     if (step == 2)
@@ -304,6 +318,144 @@ namespace Pravka
             return code;
         }
 
+        // The parent runs the real worker. The child only supplies text to its
+        // own controls and inspects the result, including the caret and suffix.
+        private sealed class LongEditorChecks
+        {
+            private const string Prefix = "Первая фраза. ", Tail = "Следующая фраза.";
+            private const string Expected = Prefix + Tests.LongSentence + ". " + Tail;
+            private int step, ticks, phase;
+            private readonly string name;
+            internal int Code = 1;
+            internal LongEditorChecks(string framework) { name = framework; }
+
+            private bool Fail(string error)
+            {
+                Console.WriteLine("{0} long case {1}: FAIL ({2})", name, step + 1, error);
+                return false;
+            }
+
+            internal bool Tick(IntPtr window, IntPtr field, bool focused, string value, int caret, int selection,
+                bool wrapped, string firstField, Action<string, int> prepare, Action<char> insert, Action move)
+            {
+                var target = Target.Current();
+                ticks++;
+                if (!focused || target == null || target.Window != window || target.Focus != field)
+                {
+                    if (step == 0 && phase == 0 && ticks < 32) return true;
+                    return Fail("lost focus");
+                }
+                if (step > 0 && firstField != Expected) return Fail("inactive field changed");
+                bool doubleSpace = step == 1;
+                string body = step == 2 ? Tests.LongSentence : Tests.LongSentence.Replace(",", "");
+                string head = Prefix + body + (doubleSpace ? " " : "");
+                string initial = head + (doubleSpace ? "" : " ") + Tail;
+                if (phase == 0)
+                {
+                    // Allow time for the worker to subscribe to each new field.
+                    if (ticks < 4) return true;
+                    prepare(initial, head.Length);
+                    phase = 1;
+                    ticks = 0;
+                    return true;
+                }
+                if (phase == 1)
+                {
+                    if (ticks < 2) return true;
+                    if (!wrapped || value != initial || caret != head.Length || selection != 0 ||
+                        !Native.KeysReleased()) return Fail("invalid editor state before delimiter");
+                    insert(doubleSpace ? ' ' : '.');
+                    phase = 2;
+                    ticks = 0;
+                    return true;
+                }
+                if (ticks < 4) return true;
+                int expectedCaret = Prefix.Length + Tests.LongSentence.Length + (doubleSpace ? 2 : 1);
+                if (value != Expected || caret != expectedCaret || selection != 0)
+                {
+                    if (ticks < 12) return true;
+                    return Fail(String.Format("text matches={0}, length={1}/{2}, caret={3}/{4}, selection={5}",
+                        value == Expected, value.Length, Expected.Length, caret, expectedCaret, selection));
+                }
+                Console.WriteLine("{0} long case {1}: OK ({2}, {3} chars, caret {4})", name, step + 1,
+                    step == 0 ? "period" : doubleSpace ? "double space" : "already correct", value.Length, caret);
+                if (++step == 3) { Code = 0; return false; }
+                if (step == 1) move();
+                ticks = phase = 0;
+                return true;
+            }
+        }
+
+        public static int LongNativeEditor(bool rich = false)
+        {
+            string framework = rich ? "RichEdit" : "WinForms";
+            using (var window = new Form { Text = "Проверка Правки · " + framework + " · Длинный текст",
+                Width = 470, Height = 430, StartPosition = FormStartPosition.CenterScreen })
+            using (var timer = new Timer { Interval = 180 })
+            {
+                TextBoxBase first = rich ? (TextBoxBase)new RichTextBox() : new TextBox();
+                TextBoxBase second = rich ? (TextBoxBase)new RichTextBox() : new TextBox();
+                first.Multiline = second.Multiline = first.WordWrap = second.WordWrap = true;
+                first.Height = second.Height = 180;
+                first.Dock = DockStyle.Top;
+                second.Dock = DockStyle.Bottom;
+                window.Controls.AddRange(new Control[] { first, second });
+                var box = first;
+                var checks = new LongEditorChecks(framework);
+                window.Shown += delegate { window.Activate(); box.Focus(); timer.Start(); };
+                timer.Tick += delegate
+                {
+                    int caret = box.SelectionStart;
+                    bool more = checks.Tick(window.Handle, box.Handle, box.Focused, box.Text, caret, box.SelectionLength,
+                        caret > 0 && box.GetLineFromCharIndex(caret - 1) > 0, first.Text,
+                        (text, position) => { box.Text = text; box.Select(position, 0); },
+                        c => Native.PostMessage(box.Handle, 0x102, new IntPtr(c), IntPtr.Zero),
+                        () => { box = second; box.Focus(); });
+                    if (!more) { timer.Stop(); window.Close(); }
+                };
+                Application.Run(window);
+                return checks.Code;
+            }
+        }
+
+        public static int LongWpfEditor()
+        {
+            var panel = new System.Windows.Controls.StackPanel();
+            var first = new System.Windows.Controls.TextBox { TextWrapping = System.Windows.TextWrapping.Wrap,
+                AcceptsReturn = true, FontSize = 16, Height = 180 };
+            var second = new System.Windows.Controls.TextBox { TextWrapping = System.Windows.TextWrapping.Wrap,
+                AcceptsReturn = true, FontSize = 16, Height = 180 };
+            panel.Children.Add(first);
+            panel.Children.Add(second);
+            var box = first;
+            var window = new System.Windows.Window { Title = "Проверка Правки · WPF · Длинный текст",
+                Content = panel, Width = 470, Height = 420,
+                WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen };
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+            var checks = new LongEditorChecks("WPF");
+            IntPtr handle = IntPtr.Zero;
+            window.ContentRendered += delegate
+            {
+                handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                window.Activate();
+                box.Focus();
+                timer.Start();
+            };
+            timer.Tick += delegate
+            {
+                int caret = box.CaretIndex;
+                bool more = checks.Tick(handle, handle, box.IsKeyboardFocused, box.Text, caret, box.SelectionLength,
+                    caret > 0 && box.GetLineIndexFromCharacterIndex(caret - 1) > 0, first.Text,
+                    (text, position) => { box.Text = text; box.Select(position, 0); },
+                    c => { box.SelectedText = c.ToString(); box.Select(caret + 1, 0); },
+                    () => { box = second; box.Focus(); });
+                if (!more) { timer.Stop(); window.Close(); }
+            };
+            window.ShowDialog();
+            timer.Stop();
+            return checks.Code;
+        }
+
         public static int Run(bool undoOnly = false)
         {
             var settings = new Settings { SwitchToRussian = false };
@@ -320,7 +472,10 @@ namespace Pravka
                 "Они работает", "Они работает ", "Новая проект ", "Согласно нового договора ",
                 "Оплаты не требуется ", "Сервер перезагрузили ", "Год учились ", "Я то же приду",
                 "Когда я вернусь мы поговорим ", "Книга которую ты дал лежит на столе ",
-                "Солнце село и птицы замолчали ", "Он вошёл и сел ", "Возьми хотя бы зонт " };
+                "Солнце село и птицы замолчали ", "Он вошёл и сел ", "Возьми хотя бы зонт ",
+                Tests.LongSentence.Replace(",", "") + " ", Tests.LongSentence.Replace(",", "") + ".",
+                "Когда я понял что он не придёт я решил что пора уходить ",
+                "Я знаю что он придёт и что она останется " };
             string[] expected = { "Привет ", "Привет, как ", "Привет, как дела? ", "превет ", "Автомобиль ",
                 "В смысле ", "В смысле? ", "Я не знаю ", "Мы до сих пор ", "Сними ",
                 "На самом деле ", "На самом деле ", "Я на самом деле ", "Ни в коем случае ",
@@ -333,7 +488,10 @@ namespace Pravka
                 "Они работает ", "Они работают. ", "Новый проект. ", "Согласно новому договору. ",
                 "Оплаты не требуется. ", "Сервер перезагрузили. ", "Год учились. ", "Я тоже приду ",
                 "Когда я вернусь, мы поговорим. ", "Книга, которую ты дал, лежит на столе. ",
-                "Солнце село, и птицы замолчали. ", "Он вошёл и сел. ", "Возьми хотя бы зонт. " };
+                "Солнце село, и птицы замолчали. ", "Он вошёл и сел. ", "Возьми хотя бы зонт. ",
+                Tests.LongSentence + ". ", Tests.LongSentence + ". ",
+                "Когда я понял, что он не придёт, я решил, что пора уходить. ",
+                "Я знаю, что он придёт и что она останется. " };
             if (undoOnly)
             {
                 start = new[] { "Он стл", null, "Он стл", "Сел на стл", "Он стл", "Он стл" };

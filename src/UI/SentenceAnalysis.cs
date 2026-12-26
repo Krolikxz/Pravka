@@ -65,15 +65,20 @@ namespace Pravka
             bool empty = report == null || String.IsNullOrWhiteSpace(report.Text);
             bool suggestion = !empty && !String.IsNullOrEmpty(report.Suggestion);
             int count = empty || report.Links == null ? 0 : report.Links.Count;
-            int height = count == 0 ? 112 : Math.Min(385, 82 + 62 * count + (suggestion ? 52 : 0));
+            bool scrollSource = !empty && !FitsHeader(report.Text);
+            int height = scrollSource ? 385 : count == 0 ? 112 : Math.Min(385, 82 + 62 * count + (suggestion ? 52 : 0));
             ClientSize = new Size(516, height + 163);
             Theme.Label(this, "Синтаксический разбор", 19, 8, 476, 35, 15, Theme.Ink, true);
-            Theme.Label(this, empty ? "Выберите предложение" : report.Text,
-                20, 43, 476, 43, 11, Theme.Muted).AutoEllipsis = true;
+            if (!scrollSource)
+                Theme.Label(this, empty ? "Выберите предложение" : report.Text, 20, 43, 476, 43, 11, Theme.Muted);
 
-            var card = new Card(this, 20, 96, 476, height);
-            var list = new FlowLayoutPanel { Bounds = new Rectangle(12, 9, 452, height - 18),
+            // Reclaim the two-line header for the scrollable report when the
+            // original sentence would otherwise be truncated.
+            int extra = scrollSource ? 43 : 0;
+            var card = new Card(this, 20, 96 - extra, 476, height + extra);
+            var list = new FlowLayoutPanel { Bounds = new Rectangle(12, 9, 452, height + extra - 18),
                 AutoScroll = true, WrapContents = false, FlowDirection = FlowDirection.TopDown, BackColor = Color.White };
+            list.SuspendLayout();
             card.Controls.Add(list);
             if (empty)
             {
@@ -82,9 +87,14 @@ namespace Pravka
             }
             else
             {
+                if (scrollSource)
+                {
+                    Line(list, "Исходное предложение", Theme.Muted, false, 3);
+                    Line(list, report.Text, Theme.Ink, false, 1);
+                }
                 if (suggestion)
                 {
-                    Line(list, "Вариант исправления", Theme.Muted, false, 3);
+                    Line(list, "Вариант исправления", Theme.Muted, false, scrollSource ? 12 : 3);
                     Line(list, report.Suggestion, Theme.Blue, true, 1);
                 }
                 Line(list, report.Note, Theme.Muted, false, 5);
@@ -95,11 +105,22 @@ namespace Pravka
                         Line(list, link.Detail, Theme.Muted, false, 1);
                     }
             }
+            list.ResumeLayout();
             Theme.Label(this, "Разбор не изменяет текст", 20, height + 109, 300, 35, 9.5f, Theme.Muted);
             var close = new SoftButton(this, "Закрыть", 372, height + 108, 124, 38, Theme.Blue, Color.White);
             close.DialogResult = DialogResult.Cancel;
             AcceptButton = CancelButton = close;
             ResumeLayout(false);
+        }
+
+        private static bool FitsHeader(string text)
+        {
+            using (var font = Theme.Font(11, false))
+            {
+                var size = TextRenderer.MeasureText(text, font, new Size(476, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                return size.Width <= 476 && size.Height <= 43;
+            }
         }
 
         private static void Line(FlowLayoutPanel list, string text, Color color, bool bold, int gap)

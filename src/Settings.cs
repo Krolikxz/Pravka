@@ -15,6 +15,7 @@ namespace Pravka
         public bool Syntax = true;
         public bool LearnFromUndo = true;
         public bool AutoUpdates = true;
+        public PersonalReplacements Replacements = PersonalReplacements.Empty;
         private string exceptions = "";
         private HashSet<string> protectedWords;
         public string Exceptions
@@ -100,6 +101,12 @@ namespace Pravka
                         case "punctuation": settings.Punctuation = value != "False"; break;
                         case "doubleSpace": settings.DoubleSpace = value != "False"; break;
                         case "words": settings.Exceptions = value; break;
+                        case "replacements":
+                            PersonalReplacements replacements;
+                            string error;
+                            if (PersonalReplacements.TryParse(value.Replace('|', '\n'), out replacements, out error))
+                                settings.Replacements = replacements;
+                            break;
                         case "apps": settings.ExcludedApps = value; break;
                         case "allowedPaths": settings.AllowedApps = value; break;
                     }
@@ -123,6 +130,7 @@ namespace Pravka
                 "switchToRussian=" + s.SwitchToRussian, "punctuation=" + s.Punctuation, "doubleSpace=" + s.DoubleSpace,
                 "autoUpdates=" + s.AutoUpdates, "learnFromUndo=" + s.LearnFromUndo, "syntax=" + s.Syntax,
                 "words=" + s.Exceptions, "apps=" + s.ExcludedApps,
+                "replacements=" + s.Replacements.Text.Replace(Environment.NewLine, "|"),
                 "allowedPaths=" + s.AllowedApps
             }, Encoding.UTF8);
         }

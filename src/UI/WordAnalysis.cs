@@ -147,6 +147,8 @@ namespace Pravka
             {
                 string message = word == null ? "Выделите одно русское слово или поставьте курсор внутри него." :
                     readings == null ? "Морфологический словарь недоступен." :
+                    DomainLexicon.Accepts(word.ToLowerInvariant()) ?
+                    "«Правка» знает это слово и пропускает подсказки Windows. В OpenCorpora нет разбора этой формы." :
                     "В словаре нет этой формы. Проверьте написание или выберите другое слово.";
                 Line(list, message, true);
             }
