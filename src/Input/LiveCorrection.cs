@@ -37,7 +37,7 @@ namespace Pravka
             public PreviewPoint Point;
         }
 
-        // The markup check uses our editor's complete prefix on the UI
+        // The markup check uses our editor's own text on the UI
         // thread. Retain just the position and revision it was checked at.
         internal sealed class PreviewPoint
         {

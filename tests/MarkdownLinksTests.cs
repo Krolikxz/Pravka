@@ -4,6 +4,18 @@ namespace Pravka
     {
         private static void MarkdownLinksChecks()
         {
+            string nested = new string('[', 80) + "\nпревет\n" + new string(']', 80) + "(путь)";
+            Full(nested + " проетк.", nested + " проект.");
+            Full("[\n[\nпревет.\n]", "[\n[\nпревет.\n]");
+            foreach (string sample in new[] {
+                "За $10 проетк |и $15", "Превет |[ссылка](адрес)", "Превет.|Дальше",
+                "Слово\nПревет |в «примере»", "Текст `пример` превет |перед `кодом`" })
+            {
+                int caret = sample.IndexOf('|');
+                Equal(false, TextProtection.ProtectedInPreview(sample.Remove(caret, 1), caret),
+                    "ordinary text at caret");
+            }
+
             foreach (string br in new[] { "\n", "\r\n", "\r" })
             {
                 foreach (string markup in new[] {
@@ -33,6 +45,35 @@ namespace Pravka
                 {
                     Full(definition + br + "проетк", definition + br + "Проект.");
                     Live(definition + br + "проетк ", definition + br + "Проект ");
+                }
+
+                foreach (string marker in new[] { "> ", ">>", "> > ", "  > " })
+                {
+                    foreach (string quoted in new[] {
+                        "[текст](файл" + br + marker + "\"превет ) ghbdtn\")",
+                        "[метка]: https://example.org" + br + marker + "\"превет\"",
+                        "[метка]:" + br + marker + "  проетк" + br + marker + "'превет ghbdtn'",
+                        "[метка]:" + br + marker + "  проетк",
+                        "<span" + br + marker + "title=\"проетк\">" })
+                    {
+                        string example = marker + quoted + br;
+                        Full(example + "проетк", example + "Проект.");
+                        Live(example + "проетк ", example + "Проект ");
+                    }
+                    Full(marker + "[текст](файл" + br + marker + br + "проетк",
+                        marker + "[текст](файл" + br + marker + br + "Проект.");
+                }
+
+                foreach (string sample in new[] {
+                    "[текст" + br + "превет |дальше](адрес)",
+                    "`пример" + br + "превет |дальше`",
+                    "git commit -m \"название" + br + "описание превет |" + br + "подпись\"" })
+                {
+                    int caret = sample.IndexOf('|');
+                    string document = sample.Remove(caret, 1) + br + "Проетк дальше.";
+                    Equal(true, TextProtection.ProtectedInPreview(document, caret), "inside existing markup");
+                    Equal(false, TextProtection.ProtectedInPreview(document, document.IndexOf("дальше.")),
+                        "prose after existing markup");
                 }
 
                 Full("Набор [превет" + br + "проетк", "Набор [превет" + br + "Проект.");

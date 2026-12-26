@@ -32,6 +32,24 @@ namespace Pravka
                 Live(prefix + "Превет  ", prefix + "Привет  ");
             }
             Full("## Заголовок", "## Заголовок");
+            foreach (string br in new[] { "\n", "\r", "\r\n" })
+            {
+                foreach (string marker in new[] { "- ", "  + ", "1. ", "* ", "2) " })
+                {
+                    string margin = new string(' ', marker.Length);
+                    string item = marker + "Пункт" + br + margin + "Его продолжение" + br + margin;
+                    if (margin.Length < 4)
+                    {
+                        Full(item + "Проетк", item + "Проект");
+                        Live(item + "Проетк  ", item + "Проект  ");
+                    }
+                    string line = item + "Пример  ";
+                    Equal(true, TextProtection.ProtectedInPreview(line, line.Length), "continued list break");
+                }
+                foreach (string prefix in new[] { "- Пункт" + br, "1. Пункт" + br + "  ",
+                    "- Пункт" + br + br + "  ", "- Пункт" + br + "Текст" + br + "  ", "> Цитата" + br })
+                    Live(prefix + "Пример  ", prefix + "Пример. ");
+            }
             Full("## превет  ", "## привет  ");
             Full("### Превет ###", "### Привет ###");
             Full("| Превет | `превет` |\n|---|---|\n| проетк | ghbdtn |",

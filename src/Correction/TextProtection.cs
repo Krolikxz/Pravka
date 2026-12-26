@@ -148,10 +148,19 @@ namespace Pravka
             if (caret <= MarkdownProtection.HeaderEnd(document, out pending) || pending) return true;
             string prefix = document.Substring(0, caret);
             if (new TextProtection(prefix).ProtectedEnding(prefix)) return true;
-            // The caret can be inside an existing inline formula whose
-            // closing delimiter isn't part of the prefix seen by the worker.
-            return caret < document.Length && prefix.IndexOf('$') >= 0 &&
-                document.IndexOf('$', caret) >= 0 && new TextProtection(document).At(caret - 1);
+            // A soft break in existing code, a label or a command argument
+            // may only become clear from the closing delimiter to the right.
+            // Don't scan ordinary trailing prose on every key boundary.
+            if (caret == document.Length) return false;
+            const string open = "$`[<\"'«“„";
+            for (int i = 0; i < open.Length; i++)
+            {
+                char start = open[i];
+                char close = start == '[' ? ']' : start == '<' ? '>' : ClosingQuote(start);
+                if (prefix.IndexOf(start) >= 0 && document.IndexOf(close, caret) >= 0)
+                    return new TextProtection(document).At(caret - 1);
+            }
+            return false;
         }
 
         internal bool ProtectedEnding(string text)

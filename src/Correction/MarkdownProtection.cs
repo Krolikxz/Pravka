@@ -115,28 +115,37 @@ namespace Pravka
         }
 
         // Continue a link or tag across a soft break, never across paragraphs.
-        private static int Continuation(string text, int end)
+        private static int Continuation(string text, int end, int quotes)
         {
             if (end >= text.Length) return -1;
-            int next = NextLine(text, end);
-            next = SkipSpace(text, next, text.Length);
+            int next = SkipSpace(text, NextLine(text, end), text.Length);
+            // Inside a quote, the repeated prefix isn't part of a URL,
+            // title or HTML tag. A further '>' may itself close a tag.
+            while (quotes > 0 && next < text.Length && text[next] == '>')
+            {
+                next = SkipSpace(text, next + 1, text.Length);
+                quotes--;
+            }
             return next < text.Length && text[next] != '\r' && text[next] != '\n' ? next : -1;
         }
 
         // An unmatched '[' must not protect the rest of the document.
         // Once '](' is confirmed, its destination and title may be on
         // separate lines, including while the closing ')' is being typed.
-        private static int Balanced(string text, int start, int end, char close, out string opening)
+        private static int Balanced(string text, int start, int end, char close,
+            int quotes, int labelClosers, out string opening)
         {
             opening = null;
             int depth = 1, fallback = end;
             char quote = '\0';
             for (int i = start + 1; i < text.Length; i++)
             {
-                if (i == end)
+                bool continued = i == end;
+                if (continued)
                 {
-                    if (close == ']' && end == fallback && text.IndexOf(']', end) < 0) break;
-                    int next = Continuation(text, end);
+                    if (close == ']' && (depth > labelClosers || (end == fallback && text.IndexOf(']', end) < 0)))
+                        break;
+                    int next = Continuation(text, end, quotes);
                     if (next < 0) break;
                     if (close == ')' && depth == 1 && quote == '\0' &&
                         SkipSpace(text, start + 1, end) != end && "\"'()".IndexOf(text[next]) < 0) break;
@@ -152,7 +161,7 @@ namespace Pravka
                 if (close == ']' && (c == '`' || c == '<'))
                 {
                     string open;
-                    int after = c == '`' ? SpanEnd(text, i, end, out open) : HtmlEnd(text, i, end, out open);
+                    int after = c == '`' ? SpanEnd(text, i, end, out open) : HtmlEnd(text, i, end, quotes, out open);
                     if (after > i)
                     {
                         if (open != null && after == text.Length)
@@ -165,9 +174,9 @@ namespace Pravka
                         continue;
                     }
                 }
-                if (close == ')' && c == '<' && (i == start + 1 || Char.IsWhiteSpace(text[i - 1])))
+                if (close == ')' && c == '<' && (continued || i == start + 1 || Char.IsWhiteSpace(text[i - 1])))
                 { quote = '>'; continue; }
-                if (close == ')' && (c == '"' || c == '\'') && Char.IsWhiteSpace(text[i - 1]))
+                if (close == ')' && (c == '"' || c == '\'') && (continued || Char.IsWhiteSpace(text[i - 1])))
                 { quote = c; continue; }
                 if (c == text[start]) depth++;
                 if (c == close && --depth == 0) return i + 1;
@@ -186,13 +195,13 @@ namespace Pravka
 
         // [label]: destination "title" allows a break before each part.
         // Only a quoted or parenthesized title can extend past the URL line.
-        private static int DefinitionEnd(string text, int colon)
+        private static int DefinitionEnd(string text, int colon, int quotes)
         {
             int original = LineEnd(text, colon), end = original;
             int i = SkipSpace(text, colon + 1, end);
             if (i == end)
             {
-                i = Continuation(text, end);
+                i = Continuation(text, end, quotes);
                 if (i < 0) return end;
                 end = LineEnd(text, i);
             }
@@ -206,7 +215,7 @@ namespace Pravka
             }
             else while (i < end && !Char.IsWhiteSpace(text[i])) i++;
             i = SkipSpace(text, i, end);
-            if (i == end) i = Continuation(text, end);
+            if (i == end) i = Continuation(text, end, quotes);
             else if ("\"'(".IndexOf(text[i]) < 0) return original;
             if (i < 0 || "\"'(".IndexOf(text[i]) < 0) return end;
             char close = text[i] == '(' ? ')' : text[i];
@@ -215,7 +224,7 @@ namespace Pravka
             {
                 if (text[j] == '\r' || text[j] == '\n')
                 {
-                    j = Continuation(text, j);
+                    j = Continuation(text, j, quotes);
                     if (j < 0) break;
                 }
                 if (text[j] == '\\' && j + 1 < text.Length && !Char.IsWhiteSpace(text[j + 1])) { j++; continue; }
@@ -335,7 +344,7 @@ namespace Pravka
             return -1;
         }
 
-        private static int HtmlEnd(string text, int start, int end, out string opening)
+        private static int HtmlEnd(string text, int start, int end, int quotes, out string opening)
         {
             opening = null;
             if (end - start >= 4 && String.CompareOrdinal(text, start, "<!--", 0, 4) == 0)
@@ -352,7 +361,7 @@ namespace Pravka
             {
                 if (i == end)
                 {
-                    i = Continuation(text, end);
+                    i = Continuation(text, end, quotes);
                     if (i < 0) break;
                     end = LineEnd(text, i);
                     // Attribute values are already protected before the
@@ -397,6 +406,11 @@ namespace Pravka
             continuation = null;
             char fence = '\0';
             int fenceWidth = 0, fenceDepth = 0, fenceIndent = 0, protectedUntil = 0;
+            // A document with many lines starting with '[' but only one ']'
+            // shouldn't rescan all following lines for each possible label.
+            int labelClosers = 0;
+            for (int n = text.IndexOf(']'); n >= 0; n = text.IndexOf(']', n + 1)) labelClosers++;
+            int itemMargin = 0;
             bool keepEnding = false;
             bool hardBreak = text.EndsWith("  ", StringComparison.Ordinal);
             int body = HeaderEnd(text);
@@ -407,6 +421,8 @@ namespace Pravka
                 int start = line == 0 && text[0] == '\ufeff' ? 1 : line;
                 line = NextLine(text, end);
                 keepEnding = false;
+                int previousMargin = itemMargin;
+                itemMargin = 0;
                 int i = SkipSpace(text, start, end);
                 if (i == end) continue;
                 int depth = 0, margin = start;
@@ -427,6 +443,7 @@ namespace Pravka
                     Protect(skip, start, end);
                     continue;
                 }
+                int definitionStart = -1;
                 if (protectedUntil > start)
                 {
                     if (protectedUntil >= end) continue;
@@ -457,6 +474,18 @@ namespace Pravka
                         ReadQuotes(text, ref i, end, ref margin, ref depth, 0);
                     }
                     if (i == end) continue;
+                    // A list item can wrap without repeating the marker.
+                    // Require the indentation of the original text column
+                    // and stop at an empty line or a return to the margin.
+                    if (depth == 0)
+                    {
+                        if (listIndent > 0) itemMargin = i - start;
+                        else if (previousMargin > 0 && i - start >= previousMargin)
+                        {
+                            keepEnding = true;
+                            itemMargin = previousMargin;
+                        }
+                    }
                     char c = text[i];
                     if (c == '`' || c == '~' || c == '$')
                     {
@@ -477,17 +506,7 @@ namespace Pravka
                         int hashes = Run(text, i, end);
                         if (hashes <= 6 && SpaceAfter(text, i + hashes, end)) keepEnding = true;
                     }
-                    if (c == '[')
-                    {
-                        string unused;
-                        int after = Balanced(text, i, end, ']', out unused);
-                        if (after < text.Length && text[after] == ':')
-                        {
-                            protectedUntil = DefinitionEnd(text, after);
-                            Protect(skip, start, protectedUntil);
-                            continue;
-                        }
-                    }
+                    if (c == '[') definitionStart = i;
                 }
                 while (i < end)
                 {
@@ -504,14 +523,19 @@ namespace Pravka
                     }
                     else if (c == '[')
                     {
-                        i = Balanced(text, i, end, ']', out continuation);
-                        if (i < text.Length && (text[i] == '(' || text[i] == '['))
+                        i = Balanced(text, i, end, ']', depth, labelClosers, out continuation);
+                        if (from == definitionStart && i < text.Length && text[i] == ':')
+                        {
+                            from = start;
+                            i = DefinitionEnd(text, i, depth);
+                        }
+                        else if (i < text.Length && (text[i] == '(' || text[i] == '['))
                             i = Balanced(text, i, i < end ? end : LineEnd(text, i), text[i] == '(' ? ')' : ']',
-                                out continuation);
+                                depth, labelClosers, out continuation);
                     }
                     else if (c == '<')
                     {
-                        i = HtmlEnd(text, i, end, out continuation);
+                        i = HtmlEnd(text, i, end, depth, out continuation);
                         if (i == from) { i++; continue; }
                     }
                     else
