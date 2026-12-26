@@ -78,7 +78,7 @@ Get-FileHash obj\ru.bin.gz, src\Morphology\ru.bin.gz -Algorithm SHA256
 
 Для защиты от ложных подсказок Windows добавьте допустимые формы в [DomainLexicon.cs](src/Correction/DomainLexicon.cs). В группу существительных включайте только проверенные формы. Проверка запятых допускает такие слова без морфологического разбора. Проверьте варианты со словарём Windows и без него, а также обратное преобразование клавиш в [LayoutCorrection.cs](src/Correction/LayoutCorrection.cs).
 
-В [личных заменах](docs/guide.md#личные-замены-в-сборке-из-исходников) слева указано исходное слово, справа — результат. [PersonalReplacements.cs](src/Correction/PersonalReplacements.cs) проверяет список целиком перед сохранением. Примеры для обоих словарей и контекстных правил см. в [VocabularyTests.cs](tests/VocabularyTests.cs).
+В [личных заменах](docs/guide.md#личные-замены) слева указано исходное слово, справа — результат. [PersonalReplacements.cs](src/Correction/PersonalReplacements.cs) проверяет список целиком перед сохранением. Примеры для обоих словарей и контекстных правил см. в [VocabularyTests.cs](tests/VocabularyTests.cs).
 
 При работе со словарём пригодятся справочники «Грамоты» о [наречиях и сочетаниях с предлогами](https://gramota.ru/biblioteka/spravochniki/narechie) и [частицах](https://gramota.ru/biblioteka/spravochniki/pravila-russkoy-orfografii-i-punktuatsii/sochetaniya-s-chastitsami).
 
