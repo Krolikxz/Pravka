@@ -6,6 +6,37 @@ namespace Pravka
 {
     internal static partial class Tests
     {
+        private static void CheckWrappedSpace(string tail, bool allowLong, bool allowLongWithoutDoubleSpace)
+        {
+            // Locate a wrap at the last space with the current font and DPI.
+            using (var box = new TextBox { Multiline = true, WordWrap = true, Height = 90 })
+            {
+                for (int width = 60; width <= 96; width++)
+                {
+                    box.Width = width;
+                    for (int n = Snapshot.Limit + 1; n <= Snapshot.Limit + 32; n++)
+                    {
+                        box.Text = new string('я', n) + tail;
+                        box.Select(box.TextLength, 0);
+                        int last = box.TextLength - 1;
+                        int line = box.GetLineFromCharIndex(last);
+                        if (line <= 0 || box.GetFirstCharIndexFromLine(line) != last) continue;
+                        foreach (bool doubleSpace in new[] { true, false })
+                        {
+                            var field = new NativeField(box.Handle, false, () => true, doubleSpace);
+                            var read = field.Read();
+                            bool complete = doubleSpace ? allowLong : allowLongWithoutDoubleSpace;
+                            string expected = complete ? box.Text : box.Text.Substring(box.TextLength - Snapshot.Limit);
+                            Equal(expected, read == null ? null : read.Text, "context across a wrapped space");
+                            Equal(complete, read != null && read.AtStart, "boundary across a wrapped space");
+                        }
+                        return;
+                    }
+                }
+                Equal(true, false, "could not place the last space on a separate display line");
+            }
+        }
+
         private static void ExternalSentenceChecks()
         {
             string input = LongSentence.Replace(",", "");
@@ -19,6 +50,9 @@ namespace Pravka
             Equal(false, Snapshot.SentenceEnd(' ', ' ', false), "disabled double space");
             Equal(false, Snapshot.SentenceEnd(' ', 'а', true), "ordinary space");
             Equal(false, Snapshot.SentenceEnd(',', 'а', true), "unfinished text");
+            CheckWrappedSpace("\u00a0", false, false);
+            CheckWrappedSpace(" \u00a0", true, false);
+            CheckWrappedSpace(".\u00a0", true, true);
 
             foreach (string tail in new[] { ".", "…", "! ", "? ", "  ", "\u00a0 " })
             {

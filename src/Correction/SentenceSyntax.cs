@@ -126,16 +126,29 @@ namespace Pravka
             var result = new StringBuilder(text);
             foreach (var token in tokens)
                 report.Links.Add(new SyntaxLink(token.Role, token.Text, token.Detail));
+            bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
+            bool kept = false;
             for (int i = tokens.Count - 1; i >= 0; i--)
             {
                 var t = tokens[i];
                 if (t.Replacement == null) continue;
-                result.Remove(t.Start, t.Text.Length).Insert(t.Start, t.Replacement);
+                // Only an inflected word is new. Rescanning the whole sentence
+                // could reapply a personal change the user just undid.
+                if (personal && settings.Replacements.IsTarget(t.Lower))
+                {
+                    kept = true;
+                    continue;
+                }
+                string replacement = personal ? Corrector.PersonalWord(t.Replacement, settings) : t.Replacement;
+                if (replacement != t.Replacement)
+                    clause.Reasons.Add("Личный словарь заменяет «" + t.Replacement + "» на «" + replacement + "».");
+                result.Remove(t.Start, t.Text.Length).Insert(t.Start, replacement);
             }
             if (clause.Reasons.Count > 0)
             {
-                report.Suggestion = result.ToString();
-                report.Note = String.Join(" ", clause.Reasons);
+                string corrected = result.ToString();
+                if (corrected != text) report.Suggestion = corrected;
+                report.Note = kept ? "Написание из личного словаря сохранено." : String.Join(" ", clause.Reasons);
             }
             else report.Note = clause.Reason ?? "В разобранных связях ошибок согласования и управления не найдено.";
             return report;

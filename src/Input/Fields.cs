@@ -290,8 +290,11 @@ namespace Pravka
                 Marshal.WriteInt16(data, MaxLine);
                 int count = (int)Message(GetLine, line, data);
                 if (count < column || count > MaxLine) return null;
-                bool extend = SentenceEnd(data, column) && CanExtend();
-                int limit = extend ? Snapshot.SentenceLimit : Snapshot.Limit;
+                char last = (char)Marshal.ReadInt16(data, (column - 1) * 2);
+                char prior = column > 1 ? (char)Marshal.ReadInt16(data, (column - 2) * 2) : '\0';
+                bool wrappedSpace = column == 1 && Edit.Space(last);
+                bool extend = (wrappedSpace || Snapshot.SentenceEnd(last, prior, doubleSpace)) && CanExtend();
+                int limit = extend && !wrappedSpace ? Snapshot.SentenceLimit : Snapshot.Limit;
                 int length = Math.Min(column, limit);
                 string text = Marshal.PtrToStringUni(IntPtr.Add(data, 2 * (column - length)), length);
                 // Adjacent display lines share the same logical line only
@@ -308,6 +311,11 @@ namespace Pravka
                     if (previousLength > MaxLine) return null;
                     Marshal.WriteInt16(data, MaxLine);
                     if (Message(GetLine, --line, data) != previousLength) return null;
+                    // A lone space on this line can end a word or a sentence.
+                    // Check the adjacent character before increasing the limit.
+                    if (wrappedSpace && text.Length == 1 &&
+                        Snapshot.SentenceEnd(last, (char)Marshal.ReadInt16(data, (previousLength - 1) * 2), doubleSpace))
+                        limit = Snapshot.SentenceLimit;
                     int take = Math.Min(previousLength, limit - text.Length);
                     text = Marshal.PtrToStringUni(IntPtr.Add(data, 2 * (previousLength - take)), take) + text;
                     beginning = take == previousLength;
@@ -316,14 +324,6 @@ namespace Pravka
                 return new Snapshot(text, beginning, start, "native");
             }
             finally { Marshal.FreeHGlobal(data); }
-        }
-
-        private bool SentenceEnd(IntPtr data, int length)
-        {
-            char last = (char)Marshal.ReadInt16(data, (length - 1) * 2);
-            if (length == 1 && Edit.Space(last)) return true; // Previous character may be on the preceding display line.
-            char previous = length > 1 ? (char)Marshal.ReadInt16(data, (length - 2) * 2) : '\0';
-            return Snapshot.SentenceEnd(last, previous, doubleSpace);
         }
 
         public bool Replace(Snapshot snapshot, Edit edit)

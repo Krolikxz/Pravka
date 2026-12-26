@@ -102,7 +102,7 @@ namespace Pravka
             return text.Length - end <= 6 && OnlyBoundary.IsMatch(text.Substring(end));
         }
 
-        private static string PersonalWord(string original, Settings settings)
+        internal static string PersonalWord(string original, Settings settings)
         {
             if (original.Length < 2 || original.Length > 40 || settings.ProtectedWord(original)) return original;
             string lower = original.ToLowerInvariant(), replacement;

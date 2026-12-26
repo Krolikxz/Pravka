@@ -11,6 +11,7 @@ namespace Pravka
         {
             TechnicalRanges();
             VocabularyPunctuation();
+            PersonalAgreement();
             foreach (var pair in new[] {
                 new[] { "заверщай работу после аппурва", "Завершай работу после аппрува" },
                 new[] { "мы получили аппурвы и заверщаем проверку", "Мы получили аппрувы и завершаем проверку" },
@@ -357,6 +358,48 @@ namespace Pravka
             Equal("должен закончиться", engine.Apply("должен заверщится", options, true, true), "personal infinitive");
             options.Exceptions = "заверщится";
             Typing("должен заверщится", "должен заверщится", options);
+        }
+
+        private static void PersonalAgreement()
+        {
+            var options = new Settings { Windows = false,
+                Replacements = Personal("работают=трудятся\nновый=свежий\nплану=графику") };
+            foreach (var pair in new[] {
+                new[] { "Они работает.", "Они трудятся." },
+                new[] { "ОНИ РАБОТАЕТ.", "ОНИ ТРУДЯТСЯ." },
+                new[] { "Новая проект.", "Свежий проект." },
+                new[] { "Согласно плана.", "Согласно графику." } })
+            {
+                Typing(pair[0], pair[1], options);
+                Equal(pair[1], engine.Apply(pair[0], options, true, true), "agreement and personal choice");
+                Equal(pair[1], engine.Apply(pair[1], options, true, true), "stable after agreement");
+                Equal(pair[1], SentenceSyntax.Explain(pair[0], options).Suggestion, "personal suggestion");
+            }
+            Equal("Они трудятся. Свежий проект.", engine.Apply("Они работает. Новая проект.", options, true, true),
+                "separate sentences with personal choices");
+            var earlier = new Settings { Replacements = Personal("новый=свежий") };
+            Equal("Новый проект работает.", engine.Apply("Новый проект работают.", earlier, false, true),
+                "leave earlier unmodified words alone");
+            foreach (string exception in new[] { "работают", "трудятся" })
+            {
+                options.Exceptions = exception;
+                Equal("Они работают.", engine.Apply("Они работает.", options, true, true), "protected personal pair");
+            }
+            options.Exceptions = "работает";
+            Typing("Они работает.", "Они работает.", options);
+            options.Exceptions = "";
+            options.Syntax = false;
+            Equal("Они работает.", engine.Apply("Они работает.", options, true, true), "agreement off");
+            options.Syntax = true;
+            options.Spelling = false;
+            Equal("Они работает.", engine.Apply("Они работает.", options, true, true), "spelling off");
+            Equal("Они работают.", SentenceSyntax.Explain("Они работает.", options).Suggestion,
+                "personal dictionary off during analysis");
+            options.Spelling = true;
+            options.Replacements = Personal("работают=работает");
+            Equal("Они работает.", engine.Apply("Они работают.", options, true, true),
+                "respect personal target even when it conflicts with agreement");
+            Equal(null, SentenceSyntax.Explain("Они работает.", options).Suggestion, "no reverse suggestion");
         }
 
         private static void RenderPersonal()
