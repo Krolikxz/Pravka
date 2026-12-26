@@ -196,6 +196,7 @@ namespace Pravka
             private readonly LiveCorrection owner;
             private readonly Target target;
             internal readonly AutomationElement Element;
+            internal readonly ProtectedInput Protection = new ProtectedInput();
             private readonly AutomationEventHandler handler;
             internal readonly IntPtr NativeHandle;
 
@@ -265,6 +266,7 @@ namespace Pravka
             };
             IField field;
             Snapshot original;
+            Snapshot context = null;
             if (req.Source == null || req.Source.NativeHandle != IntPtr.Zero)
             {
                 if (!NativeField.Handles(req.Target.Focus)) return;
@@ -276,8 +278,16 @@ namespace Pravka
                     return;
                 }
                 field = native;
-                original = req.Source == null || (native.Editable() &&
-                    new AccessibleField(req.Target, req.Sender).AtBoundary()) ? native.Read() : null;
+                if (local) original = native.Read();
+                else
+                {
+                    var boundary = new AccessibleField(req.Target, req.Sender);
+                    if (!native.Editable() || !boundary.AtBoundary()) return;
+                    original = native.Read();
+                    if (original != null && original.Position > original.Text.Length &&
+                        original.Text.Length < Snapshot.Limit && Current(req))
+                        context = ProtectedInput.WithPreviousLine(original, boundary.ReadAtBoundary());
+                }
             }
             else
             {
@@ -292,6 +302,7 @@ namespace Pravka
             if (original == null || original.Text.Length == 0) return;
             char last = original.Text[original.Text.Length - 1];
             if (!EndsWord(original.Text) || (local && last != req.Delimiter)) return;
+            if (!local && req.Source.Protection.Suppresses(context ?? original, undo)) return;
             bool converted;
             string fixedText;
             var edit = Propose(original, req.Settings, corrector, undo, allowLong, out fixedText, out converted);

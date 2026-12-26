@@ -24,6 +24,11 @@ namespace Pravka
             return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(value)));
         }
 
+        internal string ContextStamp(string text, int start, int count)
+        {
+            return Fingerprint("context|" + text.Substring(start, count));
+        }
+
         private string Stamp(Snapshot snapshot)
         {
             return Fingerprint(snapshot.Identity + "|" + snapshot.Position + "|" + snapshot.AtStart + "|" +

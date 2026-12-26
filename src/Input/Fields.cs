@@ -515,7 +515,9 @@ namespace Pravka
                 !sentenceAllowed() || !snapshot.IsSame(Read()))) return false;
             var document = FocusedDocument();
             if (document == null) return false;
-            if (change.LongPunctuation && caret.CompareEndpoints(Start, originalCaret, Start) != 0) return false;
+            // Two positions in the same editor may have identical visible
+            // suffixes, e.g. a word inside a code block and one in prose.
+            if (originalCaret != null && caret.CompareEndpoints(Start, originalCaret, Start) != 0) return false;
             var suffix = caret.Clone();
             if (suffix.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character,
                     -change.OldText.Length) != -change.OldText.Length ||

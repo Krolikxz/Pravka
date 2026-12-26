@@ -290,6 +290,8 @@ namespace Pravka
             Context();
             PrecisionRules();
             MarkdownChecks();
+            MarkdownLinksChecks();
+            ProtectedInputChecks();
             ReflexiveEndings();
             TechnicalText();
             UndoLearning();

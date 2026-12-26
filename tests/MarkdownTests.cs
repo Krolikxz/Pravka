@@ -42,6 +42,31 @@ namespace Pravka
             Full("Превет\r\n~~~js\r\nпревет ghbdtn\r\n~~~\r\nспасиба", "Привет\r\n~~~js\r\nпревет ghbdtn\r\n~~~\r\nСпасибо.");
             Full("<!-- превет\nпроетк --> проетк.", "<!-- превет\nпроетк --> проект.");
             Full("Код <code>проетк</code> и превет.", "Код <code>проетк</code> и привет.");
+            foreach (string marker in new[] { "~~~", "```" })
+            {
+                string block = marker + "\n> " + marker + "\nПревет. Они работает.\n" + marker + "\n";
+                Full(block + "Превет.", block + "Привет.");
+                Full("\ufeff" + block + "Превет.", "\ufeff" + block + "Привет.");
+                string list = "10. " + marker + "\n    Превет.\n    " + marker + "\n";
+                Full(list + "Превет.", list + "Привет.");
+                string quoted = "> " + marker + "\n> превет.\n> " + marker + "\n";
+                Full(quoted + "Превет.", quoted + "Привет.");
+            }
+            foreach (string indent in new[] { ">     ", " \t", "1.     ", " -     " })
+                Full(indent + "Превет. Они работает.", indent + "Превет. Они работает.");
+            Full("Код `пример\nПревет. Они работает.` и проетк.", "Код `пример\nПревет. Они работает.` и проект.");
+            Full("Пример ``abc\r\nПревет. ` ghbdtn`` и превет.", "Пример ``abc\r\nПревет. ` ghbdtn`` и привет.");
+            Full("Код `пример\n\nпревет.", "Код `пример\n\nПривет.");
+            const string metadata = "---\ntitle: превет\ntags:\n  - проетк\n  - ghbdtn\n---\n";
+            Full(metadata + "превет.", metadata + "Привет.");
+            Full("\ufeff" + metadata + "превет.", "\ufeff" + metadata + "Привет.");
+            Full("---\nпревет.\n---", "---\nПривет.\n---");
+            Full("---\nПример: текст\nпревет.\n---", "---\nПример: текст\nПривет.\n---");
+            Equal(true, TextProtection.ProtectedInPreview(metadata + "превет.", 17), "inside existing YAML");
+            Full("$$\nпревет ghbdtn\nОни работает.\n$$\nпроетк.",
+                "$$\nпревет ghbdtn\nОни работает.\n$$\nПроект.");
+            Full("Формула $x + превет + ghbdtn + y$ и проетк.", "Формула $x + превет + ghbdtn + y$ и проект.");
+            Full("Сумма $10 за проетк и $15 за отчёт.", "Сумма $10 за проект и $15 за отчёт.");
             Full("Проверь ``превет ` проетк`` и превет.", "Проверь ``превет ` проетк`` и привет.");
             Live("Здесь [проетк](пример \"превет ", "Здесь [проетк](пример \"превет ");
             Live("Описание <!-- превет ", "Описание <!-- превет ");

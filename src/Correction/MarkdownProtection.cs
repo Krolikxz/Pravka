@@ -7,7 +7,7 @@ namespace Pravka
     internal static class MarkdownProtection
     {
         private static readonly char[] Newline = { '\r', '\n' };
-        private static readonly char[] Signals = { '`', '~', '#', '*', '_', '>', '|', '[', '<', '\t' };
+        private static readonly char[] Signals = { '`', '~', '#', '*', '_', '>', '|', '[', '<', '\t', '$', '\ufeff' };
 
         internal static bool Possible(string text)
         {
@@ -50,59 +50,208 @@ namespace Pravka
                 ? n + 1 : i;
         }
 
-        // A missing closing delimiter is normal in an active editor.
-        private static int Balanced(string text, int start, int end, char close)
+        private static int LineEnd(string text, int start)
         {
-            int depth = 1;
-            char quote = '\0';
-            for (int i = start + 1; i < end; i++)
+            int end = text.IndexOfAny(Newline, start);
+            return end < 0 ? text.Length : end;
+        }
+
+        private static int NextLine(string text, int end)
+        {
+            if (end == text.Length) return end;
+            int next = end + 1;
+            if (text[end] == '\r' && next < text.Length && text[next] == '\n') next++;
+            return next;
+        }
+
+        // A leading horizontal rule alone isn't a YAML header. Require a key
+        // and a closing marker on its own line before skipping the metadata.
+        internal static int HeaderEnd(string text)
+        {
+            if (text.Length == 0) return 0;
+            int first = text[0] == '\ufeff' ? 1 : 0;
+            if (text.Length - first < 4 || String.CompareOrdinal(text, first, "---", 0, 3) != 0 ||
+                LineEnd(text, first) != first + 3) return 0;
+            bool key = false;
+            for (int line = NextLine(text, first + 3); line < text.Length; )
             {
+                int end = LineEnd(text, line);
+                if (end - line == 3 && (String.CompareOrdinal(text, line, "---", 0, 3) == 0 ||
+                    String.CompareOrdinal(text, line, "...", 0, 3) == 0))
+                    return key ? NextLine(text, end) : 0;
+                if (line < end && text[line] != '#' && (!key || (!Char.IsWhiteSpace(text[line]) &&
+                    !(text[line] == '-' && SpaceAfter(text, line + 1, end)))))
+                {
+                    int i = line;
+                    while (i < end && (Char.IsLetterOrDigit(text[i]) || text[i] == '_' || text[i] == '-')) i++;
+                    if (i == line || i == end || text[i] != ':' || !SpaceAfter(text, i + 1, end)) return 0;
+                    key = true;
+                }
+                line = NextLine(text, end);
+            }
+            return 0;
+        }
+
+        // Continue a link or tag across a soft break, never across paragraphs.
+        private static int Continuation(string text, int end)
+        {
+            if (end >= text.Length) return -1;
+            int next = NextLine(text, end);
+            next = SkipSpace(text, next, text.Length);
+            return next < text.Length && text[next] != '\r' && text[next] != '\n' ? next : -1;
+        }
+
+        // An unmatched '[' must not protect the rest of the document.
+        // Once '](' is confirmed, its destination and title may be on
+        // separate lines, including while the closing ')' is being typed.
+        private static int Balanced(string text, int start, int end, char close, out string opening)
+        {
+            opening = null;
+            int depth = 1, fallback = end;
+            char quote = '\0';
+            for (int i = start + 1; i < text.Length; i++)
+            {
+                if (i == end)
+                {
+                    if (close == ']' && end == fallback && text.IndexOf(']', end) < 0) break;
+                    int next = Continuation(text, end);
+                    if (next < 0) break;
+                    if (close == ')' && depth == 1 && quote == '\0' &&
+                        SkipSpace(text, start + 1, end) != end && "\"'()".IndexOf(text[next]) < 0) break;
+                    i = next;
+                    end = LineEnd(text, next);
+                    if (close == ')') fallback = end;
+                }
                 char c = text[i];
-                if (c == '\\') { i++; continue; }
+                if (c == '\\' && i + 1 < end) { i++; continue; }
                 if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                if (close == ')' && c == '<' && (i == start + 1 || Char.IsWhiteSpace(text[i - 1])))
+                { quote = '>'; continue; }
                 if (close == ')' && (c == '"' || c == '\'') && Char.IsWhiteSpace(text[i - 1]))
                 { quote = c; continue; }
                 if (c == text[start]) depth++;
                 if (c == close && --depth == 0) return i + 1;
             }
+            if (fallback == text.Length)
+            {
+                if (close == ']') opening = new string('[', depth) + "x ";
+                else
+                {
+                    string title = quote == '>' ? "<x " : quote == '\0' ? "x " : "x " + quote + "x ";
+                    opening = "[x]" + new string('(', depth) + title;
+                }
+            }
+            return fallback;
+        }
+
+        // [label]: destination "title" allows a break before each part.
+        // Only a quoted or parenthesized title can extend past the URL line.
+        private static int DefinitionEnd(string text, int colon)
+        {
+            int original = LineEnd(text, colon), end = original;
+            int i = SkipSpace(text, colon + 1, end);
+            if (i == end)
+            {
+                i = Continuation(text, end);
+                if (i < 0) return end;
+                end = LineEnd(text, i);
+            }
+            if (text[i] == '<')
+            {
+                int angle = text.IndexOf('>', i, end - i);
+                if (angle < 0) return end;
+                i = angle + 1;
+            }
+            else while (i < end && !Char.IsWhiteSpace(text[i])) i++;
+            i = SkipSpace(text, i, end);
+            if (i == end) i = Continuation(text, end);
+            else if ("\"'(".IndexOf(text[i]) < 0) return original;
+            if (i < 0 || "\"'(".IndexOf(text[i]) < 0) return end;
+            char close = text[i] == '(' ? ')' : text[i];
+            int first = LineEnd(text, i);
+            for (int j = i + 1; j < text.Length; j++)
+            {
+                if (text[j] == '\r' || text[j] == '\n')
+                {
+                    j = Continuation(text, j);
+                    if (j < 0) break;
+                }
+                if (text[j] == '\\' && j + 1 < text.Length && !Char.IsWhiteSpace(text[j + 1])) { j++; continue; }
+                if (text[j] == close)
+                {
+                    int last = LineEnd(text, j);
+                    return SkipSpace(text, j + 1, last) == last ? last : end;
+                }
+            }
+            return first;
+        }
+
+        private static int SpanEnd(string text, int i, int end, out string continuation)
+        {
+            continuation = null;
+            int width = Run(text, i, end);
+            i += width;
+            // A code span can cross a soft line break. Don't consume a new
+            // paragraph or an unrelated fenced block if the span is unfinished.
+            while (i < text.Length)
+            {
+                if (i >= end && (text[i] == '\r' || text[i] == '\n'))
+                {
+                    if (text[i++] == '\r' && i < text.Length && text[i] == '\n') i++;
+                    i = SkipSpace(text, i, text.Length);
+                    if (i == text.Length || text[i] == '\r' || text[i] == '\n' ||
+                        (text[i] == '`' || text[i] == '~') && Run(text, i, text.Length) >= 3) break;
+                    continue;
+                }
+                if (text[i] != '`') { i++; continue; }
+                int count = Run(text, i, text.Length);
+                i += count;
+                if (width == count) return i;
+            }
+            if (end == text.Length) continuation = "x " + new string('`', width) + "x ";
             return end;
         }
 
-        private static int SpanEnd(string text, int i, int end)
+        private static int TagEnd(string text, int start, int end, out string opening)
         {
-            int width = Run(text, i, end);
-            i += width;
-            while (i < end)
-            {
-                if (text[i] != '`') { i++; continue; }
-                int count = Run(text, i, end);
-                i += count;
-                if (width == count) break;
-            }
-            return i;
-        }
-
-        private static int TagEnd(string text, int start, int end)
-        {
+            opening = null;
             char quote = '\0';
-            for (int i = start + 1; i < end; i++)
+            int fallback = end;
+            for (int i = start + 1; i < text.Length; i++)
             {
+                if (i == end)
+                {
+                    i = Continuation(text, end);
+                    if (i < 0) break;
+                    end = LineEnd(text, i);
+                    // Attribute values are already protected before the
+                    // author types the closing quote and the final '>'.
+                    if (quote != '\0' || text.IndexOf('=', i, end - i) >= 0) fallback = end;
+                }
                 char c = text[i];
                 if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
                 if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c == '<') break;
                 if (c != '>') continue;
                 if (text[i - 1] == '/') return i + 1;
                 // Raw code elements can include arbitrary Markdown characters.
                 int n = start + 1;
                 while (n < i && Char.IsLetter(text[n])) n++;
-                if (n - start > 7 || !SpaceAfter(text, n, i)) return i + 1;
+                if (n - start > 7 || (n < i && !Char.IsWhiteSpace(text[n]))) return i + 1;
                 string tag = text.Substring(start + 1, n - start - 1).ToLowerInvariant();
                 if (tag != "code" && tag != "pre" && tag != "script" && tag != "style") return i + 1;
-                string closing = "</" + tag + ">";
-                int close = text.IndexOf(closing, i + 1, StringComparison.OrdinalIgnoreCase);
-                return close < 0 ? text.Length : close + closing.Length;
+                string closing = "</" + tag;
+                int close = i + 1;
+                while ((close = text.IndexOf(closing, close, StringComparison.OrdinalIgnoreCase)) >= 0)
+                {
+                    close += closing.Length;
+                    while (close < text.Length && Char.IsWhiteSpace(text[close])) close++;
+                    if (close < text.Length && text[close] == '>') return close + 1;
+                }
+                opening = "<" + tag + ">x ";
+                return text.Length;
             }
-            return end;
+            return fallback;
         }
 
         private static void Protect(bool[] skip, int from, int to)
@@ -113,31 +262,40 @@ namespace Pravka
         // Structural lines (titles, lists, quotes, tables) still contain
         // editable prose. A final period or a consumed hard break would
         // change their formatting, even if all words are spelled correctly.
-        internal static bool Scan(string text, bool[] skip)
+        internal static bool Scan(string text, bool[] skip, out string continuation)
         {
+            continuation = null;
             char fence = '\0';
-            int fenceWidth = 0, protectedUntil = 0;
+            int fenceWidth = 0, fenceDepth = 0, fenceIndent = 0, protectedUntil = 0;
             bool keepEnding = false;
             bool hardBreak = text.EndsWith("  ", StringComparison.Ordinal);
-            for (int line = 0; line < text.Length; )
+            int body = HeaderEnd(text);
+            Protect(skip, 0, body);
+            for (int line = body; line < text.Length; )
             {
-                int end = text.IndexOfAny(Newline, line);
-                if (end < 0) end = text.Length;
-                int start = line;
-                line = end + 1;
-                if (line < text.Length && text[end] == '\r' && text[line] == '\n') line++;
+                int end = LineEnd(text, line);
+                int start = line == 0 && text[0] == '\ufeff' ? 1 : line;
+                line = NextLine(text, end);
                 keepEnding = false;
                 int i = SkipSpace(text, start, end);
                 if (i == end) continue;
-                bool indent = i - start >= 4 || text[start] == '\t';
-                while (i < end && text[i] == '>')
+                int depth = 0, margin = start;
+                while (i < end && text[i] == '>' && i - margin < 4)
                 {
+                    depth++;
                     keepEnding = true;
-                    i = SkipSpace(text, i + 1, end);
+                    margin = i + 1;
+                    if (margin < end && text[margin] == ' ') margin++;
+                    i = SkipSpace(text, margin, end);
                 }
+                bool tab = text.IndexOf('\t', margin, i - margin) >= 0;
+                bool indent = i - margin >= 4 || tab;
                 if (fence != '\0')
                 {
-                    if (!indent && i < end && text[i] == fence)
+                    // A quoted example of a fence is still code. Only a
+                    // delimiter in the original container can close the block.
+                    if (depth == fenceDepth && !tab && i - margin <= fenceIndent + 3 &&
+                        i < end && text[i] == fence)
                     {
                         int run = Run(text, i, end);
                         if (run >= fenceWidth && SkipSpace(text, i + run, end) == end) fence = '\0';
@@ -152,22 +310,36 @@ namespace Pravka
                 }
                 else
                 {
-                    if (indent) { Protect(skip, start, end); continue; }
+                    if (indent)
+                    {
+                        if (end == text.Length) continuation = "    x ";
+                        Protect(skip, start, end);
+                        continue;
+                    }
                     int prefix = ListPrefix(text, i, end);
                     if (prefix != i)
                     {
                         keepEnding = true;
                         i = SkipSpace(text, prefix, end);
+                        if (i - prefix > 4)
+                        {
+                            if (end == text.Length) continuation = "    x ";
+                            Protect(skip, start, end);
+                            continue;
+                        }
                     }
                     if (i == end) continue;
                     char c = text[i];
-                    if (c == '`' || c == '~')
+                    if (c == '`' || c == '~' || c == '$')
                     {
                         int width = Run(text, i, end);
-                        if (width >= 3 && (c != '`' || text.IndexOf('`', i + width, end - i - width) < 0))
+                        if (c == '$' ? width == 2 && SkipSpace(text, i + width, end) == end :
+                            width >= 3 && (c != '`' || text.IndexOf('`', i + width, end - i - width) < 0))
                         {
                             fence = c;
                             fenceWidth = width;
+                            fenceDepth = depth;
+                            fenceIndent = keepEnding && prefix < i ? i - margin : 0;
                             Protect(skip, start, end);
                             continue;
                         }
@@ -179,10 +351,12 @@ namespace Pravka
                     }
                     if (c == '[')
                     {
-                        int after = Balanced(text, i, end, ']');
-                        if (after < end && text[after] == ':')
+                        string unused;
+                        int after = Balanced(text, i, end, ']', out unused);
+                        if (after < text.Length && text[after] == ':')
                         {
-                            Protect(skip, start, end);
+                            protectedUntil = DefinitionEnd(text, after);
+                            Protect(skip, start, protectedUntil);
                             continue;
                         }
                     }
@@ -192,21 +366,33 @@ namespace Pravka
                     int from = i;
                     char c = text[i];
                     if (c == '\\' && i + 1 < end) { i += 2; continue; }
-                    if (c == '`') i = SpanEnd(text, i, end);
+                    if (c == '`') i = SpanEnd(text, i, end, out continuation);
+                    else if (c == '$' && i + 1 < end && !Char.IsWhiteSpace(text[i + 1]))
+                    {
+                        // Only paired inline delimiters. Two currency amounts
+                        // in the same sentence must not hide the prose between.
+                        int width = Run(text, i, end);
+                        int close = text.IndexOf('$', i + width, end - i - width);
+                        if (width > 2 || close <= i + width || Char.IsWhiteSpace(text[close - 1]) ||
+                            Run(text, close, end) != width) { i += width; continue; }
+                        i = close + width;
+                    }
                     else if (c == '[')
                     {
-                        i = Balanced(text, i, end, ']');
-                        if (i < end && text[i] == '(') i = Balanced(text, i, end, ')');
-                        else if (i < end && text[i] == '[') i = Balanced(text, i, end, ']');
+                        i = Balanced(text, i, end, ']', out continuation);
+                        if (i < text.Length && (text[i] == '(' || text[i] == '['))
+                            i = Balanced(text, i, i < end ? end : LineEnd(text, i), text[i] == '(' ? ')' : ']',
+                                out continuation);
                     }
                     else if (c == '<' && end - i >= 4 && String.CompareOrdinal(text, i, "<!--", 0, 4) == 0)
                     {
                         int close = text.IndexOf("-->", i + 4, StringComparison.Ordinal);
                         i = close < 0 ? text.Length : close + 3;
+                        if (close < 0) continuation = "<!-- ";
                     }
                     else if (c == '<' && i + 1 < end && (Char.IsLetter(text[i + 1]) || text[i + 1] == '/'))
                     {
-                        i = TagEnd(text, i, end);
+                        i = TagEnd(text, i, end, out continuation);
                     }
                     else
                     {
@@ -219,6 +405,9 @@ namespace Pravka
                     if (hardBreak) keepEnding = true;
                 }
             }
+            // Recreate only delimiter syntax, never a substring of the editor.
+            if (fence != '\0')
+                continuation = new string('>', fenceDepth) + new string(fence, fenceWidth) + "\nx ";
             return keepEnding;
         }
     }

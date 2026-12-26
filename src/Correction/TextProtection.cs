@@ -30,6 +30,9 @@ namespace Pravka
             @"(?<!\\)""(?:[^""\\\r\n]|\\[^\r\n])*""@[\w.-]+");
         private readonly bool[] skip;
         internal readonly bool KeepEnding;
+        // A canonical opening delimiter for a protection-only scan at the
+        // next boundary. Contains no words, names or paths from the document.
+        internal readonly string Continuation;
 
         internal TextProtection(string text)
         {
@@ -37,13 +40,27 @@ namespace Pravka
             bool markdown = MarkdownProtection.Possible(text);
             if (!markdown && !command.Success && text.IndexOfAny(Markers) < 0) return;
             skip = new bool[text.Length];
-            if (markdown) KeepEnding = MarkdownProtection.Scan(text, skip);
+            if (markdown) KeepEnding = MarkdownProtection.Scan(text, skip, out Continuation);
             if (text.IndexOf('@') >= 0)
                 foreach (Match mailbox in QuotedMailbox.Matches(text)) Mark(mailbox);
             foreach (Match path in PathStart.Matches(text))
                 if (!At(path.Index)) Mark(path.Index, QuoteEnd(text, path.Index));
             for (; command.Success; command = command.NextMatch())
-                if (!At(command.Index)) Mark(command.Index, CommandEnd(text, command.Index + command.Length));
+            {
+                if (At(command.Index)) continue;
+                char quote;
+                int end = CommandEnd(text, command.Index + command.Length, out quote);
+                Mark(command.Index, end);
+                if (end == text.Length && Continuation == null)
+                {
+                    // Reuse CommandEnd on the next suffix, including an open
+                    // quoted argument. A pending stop needs its following space.
+                    char last = text[end - 1];
+                    string pending = ".!?…,—–".IndexOf(last) >= 0 ? last.ToString() : " ";
+                    if (end > 1 && text[end - 2] == ',' && Edit.Space(last)) pending = ", ";
+                    Continuation = "git status " + (quote == '\0' ? "" : quote.ToString()) + "x" + pending;
+                }
+            }
             foreach (Match token in Token.Matches(text))
             {
                 // A closing quote may be immediately followed by prose.
@@ -53,23 +70,33 @@ namespace Pravka
             }
         }
 
+        private static char ClosingQuote(char open)
+        {
+            return open == '«' ? '»' : open == '“' ? '”' : open == '„' ? '“' : open;
+        }
+
         // Stop an unfinished quote at the line boundary while typing.
         private static int QuoteEnd(string text, int start)
         {
-            char open = text[start];
-            char close = open == '«' ? '»' : open == '“' ? '”' : open == '„' ? '“' : open;
+            char close = ClosingQuote(text[start]);
             int i = start + 1;
             while (i < text.Length && text[i] != '\r' && text[i] != '\n')
                 if (text[i++] == close) break;
             return i;
         }
 
-        private static int CommandEnd(string text, int i)
+        private static int CommandEnd(string text, int i, out char quote)
         {
+            quote = '\0';
             for (; i < text.Length && text[i] != '\r' && text[i] != '\n'; i++)
             {
                 char c = text[i];
-                if (c == '"' || c == '\'' || c == '«' || c == '“' || c == '„') i = QuoteEnd(text, i) - 1;
+                if (c == '"' || c == '\'' || c == '«' || c == '“' || c == '„')
+                {
+                    int next = QuoteEnd(text, i);
+                    if (next == text.Length && (next == i + 1 || text[next - 1] != ClosingQuote(c))) quote = c;
+                    i = next - 1;
+                }
                 else if (c == ',' && ProseAfterComma.IsMatch(text, i + 1)) return i + 1;
                 else if (i + 1 < text.Length && char.IsWhiteSpace(text[i + 1]) &&
                     (c == '—' || c == '–' || (".!?…".IndexOf(c) >= 0 && !char.IsWhiteSpace(text[i - 1]))))
@@ -93,12 +120,16 @@ namespace Pravka
         internal static bool ProtectedInPreview(string document, int caret)
         {
             if (caret < 1 || caret > document.Length) return true;
+            if (caret <= MarkdownProtection.HeaderEnd(document)) return true;
             string prefix = document.Substring(0, caret);
-            var ranges = new TextProtection(prefix);
-            int last = caret - 1;
-            while (last >= 0 && Edit.Space(prefix[last])) last--;
-            return last < 0 || ranges.At(last) ||
-                (ranges.KeepEnding && caret - last > 2 && Edit.Space(prefix[caret - 2]));
+            return new TextProtection(prefix).ProtectedEnding(prefix);
+        }
+
+        internal bool ProtectedEnding(string text)
+        {
+            int last = text.Length - 1;
+            while (last >= 0 && Edit.Space(text[last])) last--;
+            return last < 0 || At(last) || (KeepEnding && text.Length - last > 2);
         }
     }
 }
