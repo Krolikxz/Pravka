@@ -249,7 +249,7 @@ namespace Pravka
                 source = a[i].Index + a[i].Length;
                 target = b[i].Index + b[i].Length;
             }
-            Replace(start + target, before.Substring(source), after.Substring(target), Rule.Clause);
+            Replace(start + target, before.Substring(source), after.Substring(target), Rule.Punctuation);
         }
 
         private ReviewChange Describe(int start, string before, string after, Rule rule, int target = -1)
@@ -312,6 +312,10 @@ namespace Pravka
             while (tail > target && (origins[tail - 1] == -(int)Rule.Punctuation ||
                 origins[tail - 1] == -(int)Rule.Clause)) tail--;
             if (tail == target) tail = limit;
+            // In «думаеш.» → «думаешь?» the existing period belongs to
+            // the punctuation choice, not to the adjacent spelling edit.
+            bool replacePeriod = tail < limit && corrected[tail] == '?' && end > source && original[end - 1] == '.';
+            if (replacePeriod) end--;
             // SpaceBeforeMark removes a single trailing space before the last mark.
             bool removeSpace = end > source + 1 && original[end - 1] == ' ' && tail > target &&
                 Char.IsLetter(original[end - 2]) && Char.IsLetter(corrected[tail - 1]);
@@ -321,7 +325,8 @@ namespace Pravka
             if (before != after)
                 changes.Add(Describe(source, before, after, target == tail ? Rule.Punctuation : (Rule)(-origins[target]), target));
             if (removeSpace) changes.Add(Describe(wordEnd, " ", "", Rule.Punctuation));
-            if (tail < limit) changes.Add(Describe(end, "", corrected.Substring(tail, limit - tail), (Rule)(-origins[tail])));
+            if (tail < limit)
+                changes.Add(Describe(end, replacePeriod ? "." : "", corrected.Substring(tail, limit - tail), (Rule)(-origins[tail])));
         }
 
         internal List<ReviewChange> Changes(string corrected)

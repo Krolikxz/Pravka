@@ -66,11 +66,22 @@ namespace Pravka
                 tokens.Add(word);
             }
             var syntax = new ClausePunctuation(text, tokens.ToArray());
+            if ((settings.Punctuation || explain) && syntax.DirectQuestion())
+                return new SentenceReport { Text = text, Suggestion = text.Substring(0, text.Length - 1) + "?",
+                    Note = "В конце прямого вопроса нужен вопросительный знак." };
             var report = syntax.Parse(out statement);
             if (report == null) return null;
             if (!explain && !settings.Punctuation) report.Suggestion = null;
             if (explain || (settings.Spelling && settings.Syntax)) syntax.ReportedAgreement(report, settings);
             return report;
+        }
+
+        // Only replace a single period in a complete direct question.
+        // Keep the ending of «Я знаю, как ты думаешь.» and «Как ты думаешь...».
+        private bool DirectQuestion()
+        {
+            return count == 3 && At(0) == "как" && At(1) == "ты" && At(2) == "думаешь" &&
+                !Comma(1) && !Comma(2) && text.Substring(Offset(count)) == ".";
         }
 
         private string At(int i) { return i < 0 || i >= count ? "" : words[i].Lower; }

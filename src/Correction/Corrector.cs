@@ -259,6 +259,11 @@ namespace Pravka
             return false;
         }
 
+        private static bool JoinedWish(string word)
+        {
+            return word == "хотелосьбы" || word == "хотелбы";
+        }
+
         private string FindPhrase(string text, MatchCollection matches, int first,
             bool whole, bool atStart, Settings settings, TextProtection protection, out int last)
         {
@@ -292,7 +297,7 @@ namespace Pravka
                 string replacement;
                 if (whole && contextual && j == first && Known.TryGetValue(initial, out replacement) &&
                     !settings.ProtectedWord(replacement) &&
-                    (ReflexiveVerbs.CanStart(replacement) ||
+                    (ReflexiveVerbs.CanStart(replacement) || JoinedWish(initial) ||
                      (replacement.IndexOf(' ') < 0 && HasReflexiveTarget(matches, first))))
                     leading = PersonalWord(Spell(text, matches, first, atStart, protection, settings), settings);
                 key += lower.Replace('ё', 'е');
@@ -302,15 +307,18 @@ namespace Pravka
                 {
                     string fragment = leading == null ? text.Substring(start, end - start) :
                         leading + text.Substring(start + initial.Length, end - start - initial.Length);
-                    // Resolve a known typo before checking «завещай процес»
-                    // or «должен заверщится». Leave personal choices intact.
+                    string expandedWish = null;
+                    // Resolve the final token before checking context, including
+                    // the missing space in «так же хотелосьбы».
                     if (Known.TryGetValue(lower, out replacement) && !settings.ProtectedWord(replacement) &&
                         ((j == first + 1 && ContextSpelling.IsEndCommand(initial)) ||
+                         (j == first + 2 && initial == "так" && JoinedWish(lower)) ||
                          (ReflexiveVerbs.IsTarget(replacement) && replacement.IndexOf(' ') < 0 &&
                           !settings.Replacements.IsSource(replacement) && !settings.Replacements.IsTarget(replacement))))
                     {
                         string corrected = Spell(text, matches, j, atStart, protection, settings);
                         fragment = fragment.Substring(0, fragment.Length - original.Length) + PersonalWord(corrected, settings);
+                        if (JoinedWish(lower) && corrected != original) expandedWish = corrected;
                     }
                     string correction = ContextSpelling.Match(fragment, text, start, end, atStart, whole, settings);
                     if (correction != null)
@@ -323,11 +331,12 @@ namespace Pravka
                         {
                             for (int k = first + 1; k <= j; k++)
                             {
-                                if (!ContextSpelling.CanStart(matches[k].Value.ToLowerInvariant())) continue;
-                                int separator = matches[k].Index - 1, length = end - separator;
-                                if (length >= correction.Length ||
-                                    !correction.EndsWith(text.Substring(separator, length), StringComparison.Ordinal)) continue;
-                                best = correction.Substring(0, correction.Length - length);
+                                bool expanded = k == j && expandedWish != null;
+                                if (!expanded && !ContextSpelling.CanStart(matches[k].Value.ToLowerInvariant())) continue;
+                                int separator = matches[k].Index - 1;
+                                string suffix = expanded ? text[separator] + expandedWish : text.Substring(separator, end - separator);
+                                if (suffix.Length >= correction.Length || !correction.EndsWith(suffix, StringComparison.Ordinal)) continue;
+                                best = correction.Substring(0, correction.Length - suffix.Length);
                                 last = k - 1;
                                 break;
                             }

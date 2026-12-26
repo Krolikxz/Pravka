@@ -28,11 +28,12 @@ namespace Pravka
             Equal(expected, engine.Apply(expected, defaults, true, true), "idempotent " + input);
         }
 
-        private static void Typing(string input, string expected, Settings options)
+        private static void Typing(string input, string expected, Settings options, Corrector corrector = null)
         {
+            if (corrector == null) corrector = engine;
             string typed = "";
             foreach (string part in input.Split(' '))
-                typed = engine.Apply(typed + part + " ", options, false, true);
+                typed = corrector.Apply(typed + part + " ", options, false, true);
             Equal(expected + " ", typed, "word by word: " + input);
         }
 
@@ -176,6 +177,11 @@ namespace Pravka
             Full("они не вернуться", "Они не вернутся.");
             Full("так же хотелось бы встретится", "Также хотелось бы встретиться.");
             Typing("так же хотелось бы встретится", "Также хотелось бы встретиться", defaults);
+            Full("так же хотелосьбы встретится", "Также хотелось бы встретиться.");
+            Typing("так же хотелосьбы встретится", "Также хотелось бы встретиться", defaults);
+            Full("хотелбы научится", "Хотел бы научиться.");
+            Full("хотелосьбы встретиться", "Хотелось бы встретиться.");
+            Full("я хотелбы знать, когда он вернётся", "Я хотел бы знать, когда он вернётся.");
             Typing("мне нравиться учится", "Мне нравится учиться", defaults);
             Typing("мы решили созвонится", "Мы решили созвониться", defaults);
             Typing("она учиться на курсах", "Она учится на курсах", defaults);
@@ -479,6 +485,7 @@ namespace Pravka
                     input += ((mask & (1 << (i - 1))) == 0 ? "" : " ") + words[i];
                 Equal(phrase, engine.Apply(input, options, true, true), "whole phrase " + input);
                 Equal(phrase + " ", engine.Apply(input + " ", options, false, true), "live phrase " + input);
+                Typing(input, phrase, options);
                 Equal(true, Edit.Difference(input + " ", phrase + " ") != null, "applicable phrase " + input);
             }
             return allSpaces - 1;
