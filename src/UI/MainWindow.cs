@@ -1,6 +1,8 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Pravka
@@ -9,12 +11,12 @@ namespace Pravka
     {
         internal readonly TextBox Editor;
         internal readonly SoftButton UpdateButton;
-        private readonly SoftButton state, check, copy, editorAction, sentenceAction;
+        private readonly SoftButton state, check, reviewButton, copy, clear, editorAction, sentenceAction;
         private readonly Label tip, scope;
         private readonly Settings settings;
         private readonly Action save;
         private readonly string hint;
-        private bool paused;
+        private bool paused, editorBusy;
         private int editorRevision;
 
         public MainWindow(Settings options, Icon icon, bool hasShortcut, bool dictionary, Action toggle, Action onSave)
@@ -62,10 +64,13 @@ namespace Pravka
             placeholder.Click += delegate { Editor.Focus(); };
             Editor.GotFocus += delegate { placeholder.Visible = false; input.Stroke = Theme.Blue; input.Invalidate(); };
             Editor.LostFocus += delegate { placeholder.Visible = Editor.TextLength == 0; input.Stroke = Theme.Border; input.Invalidate(); };
-            check = new SoftButton(editCard, "Исправить", 18, 174, 133, 38, Theme.Blue, Color.White);
-            copy = new SoftButton(editCard, "Копировать", 161, 174, 136, 38, Theme.Pale, Theme.Blue);
-            var clear = new SoftButton(editCard, "Очистить", 327, 174, 110, 38, Color.White, Theme.Muted);
-            check.Enabled = copy.Enabled = clear.Enabled = false;
+            check = new SoftButton(editCard, "Исправить", 18, 174, 101, 38, Theme.Blue, Color.White);
+            reviewButton = new SoftButton(editCard, "Проверить", 125, 174, 98, 38, Theme.Pale, Theme.Blue);
+            reviewButton.AccessibleDescription = "Посмотреть предложения и выбрать правки";
+            check.AccessibleDescription = "Сразу исправить весь текст";
+            copy = new SoftButton(editCard, "Копировать", 229, 174, 111, 38, Theme.Pale, Theme.Blue);
+            clear = new SoftButton(editCard, "Очистить", 346, 174, 88, 38, Color.White, Theme.Muted);
+            check.Enabled = reviewButton.Enabled = copy.Enabled = clear.Enabled = false;
             Editor.TextChanged += delegate
             {
                 editorRevision++;
@@ -73,7 +78,7 @@ namespace Pravka
                 placeholder.Visible = !any && !Editor.Focused;
                 sentenceAction.Visible = any;
                 if (editorAction.Enabled) editorAction.Text = any ? "Разбор слова" : "Взять пример";
-                check.Enabled = copy.Enabled = clear.Enabled = any;
+                check.Enabled = reviewButton.Enabled = copy.Enabled = clear.Enabled = any && !editorBusy;
                 copy.Text = "Копировать";
             };
             editorAction.Click += delegate
@@ -90,6 +95,7 @@ namespace Pravka
                 catch (System.Runtime.InteropServices.ExternalException) { copy.Text = "Повторить"; }
             };
             check.Click += CheckText;
+            reviewButton.Click += CheckText;
 
             var rules = new Card(this, 20, 326, 452, 267);
             Theme.Label(rules, "Автоисправление", 17, 10, 174, 32, 12, Theme.Ink, true);
@@ -101,9 +107,11 @@ namespace Pravka
             };
             var vocabulary = new SoftButton(rules, "Словарь", 322, 10, 119, 32, Color.White, Theme.Blue);
             vocabulary.AccessibleDescription = "Исключения и личные замены";
-            var vocabularyTip = new ToolTip();
-            vocabularyTip.SetToolTip(vocabulary, vocabulary.AccessibleDescription);
-            vocabulary.Disposed += delegate { vocabularyTip.Dispose(); };
+            var actionTip = new ToolTip();
+            actionTip.SetToolTip(vocabulary, vocabulary.AccessibleDescription);
+            actionTip.SetToolTip(check, check.AccessibleDescription);
+            actionTip.SetToolTip(reviewButton, reviewButton.AccessibleDescription);
+            Disposed += delegate { actionTip.Dispose(); };
             vocabulary.Click += delegate
             {
                 using (var dialog = new Exclusions(settings))
@@ -158,7 +166,11 @@ namespace Pravka
 
         private void SetAnalysisBusy(SoftButton busy)
         {
-            editorAction.Enabled = sentenceAction.Enabled = busy == null;
+            editorBusy = busy != null;
+            check.Enabled = reviewButton.Enabled = copy.Enabled = clear.Enabled = !editorBusy && Editor.TextLength > 0;
+            editorAction.Enabled = sentenceAction.Enabled = !editorBusy;
+            check.Text = busy == check ? "Проверяю…" : "Исправить";
+            reviewButton.Text = busy == reviewButton ? "Проверяю…" : "Проверить";
             editorAction.Text = busy == editorAction ? "Разбираю…" : Editor.TextLength > 0 ? "Разбор слова" : "Взять пример";
             sentenceAction.Text = busy == sentenceAction ? "Разбираю…" : "Разбор фразы";
         }
@@ -235,45 +247,116 @@ namespace Pravka
             state.AccessibleName = paused ? "На паузе. Продолжить" : "Автозамена работает. Приостановить";
             state.BackColor = paused ? Theme.Pale : Color.FromArgb(216, 245, 234);
             state.ForeColor = paused ? Theme.Blue : Color.FromArgb(12, 108, 78);
-            tip.Text = paused ? "Проверка по кнопке доступна" : hint;
+            tip.Text = paused ? "Ручная проверка доступна" : hint;
         }
 
-        private void CheckText(object sender, EventArgs e)
+        private bool SameRules(Settings options)
         {
+            return settings.Replacements == options.Replacements && settings.Exceptions == options.Exceptions &&
+                settings.Spelling == options.Spelling && settings.Syntax == options.Syntax &&
+                settings.Windows == options.Windows && settings.Layout == options.Layout &&
+                settings.SwitchToRussian == options.SwitchToRussian && settings.Capitals == options.Capitals &&
+                settings.Punctuation == options.Punctuation && settings.DoubleSpace == options.DoubleSpace;
+        }
+
+        private bool ReplaceText(string original, string result)
+        {
+            if (Editor.Text != original) return false;
+            if (original == result) return true;
+            if (Editor.MaxLength > 0 && result.Length > Editor.MaxLength)
+            {
+                MessageBox.Show(this, "После исправления получится больше " + Editor.MaxLength +
+                    " символов. Сократите текст или выберите меньше правок по кнопке «Проверить».",
+                    "Текст сохранён без изменений", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+
+            // EM_REPLACESEL with undo enabled keeps the whole operation
+            // reversible in one step, without writing to the clipboard.
+            int start = Editor.SelectionStart, length = Editor.SelectionLength;
+            IntPtr data = Marshal.StringToHGlobalUni(result);
+            try
+            {
+                Editor.SelectAll();
+                IntPtr ignored;
+                Native.SendMessageTimeout(Editor.Handle, 0xc2, new IntPtr(1), data, 0x23, 100, out ignored);
+            }
+            finally { Marshal.FreeHGlobal(data); }
+            if (Editor.Text == result) return true;
+            if (Editor.Text != original) Editor.Text = original;
+            Editor.Select(start, length);
+            MessageBox.Show(this, "Не удалось применить правки. Исходный текст сохранён.",
+                "Правка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        private async void CheckText(object sender, EventArgs e)
+        {
+            if (editorBusy || Editor.TextLength == 0) return;
+            bool preview = sender == reviewButton;
+            int revision = editorRevision, start = Editor.SelectionStart, length = Editor.SelectionLength;
             string original = Editor.Text;
             var options = settings.Copy();
-            IntPtr initial = paused ? IntPtr.Zero : InputLanguageSwitch.Active(Editor.Handle);
-            check.Enabled = false;
-            check.Text = "Проверяю…";
-            ThreadPool.QueueUserWorkItem(delegate
+            IntPtr initial = paused || preview ? IntPtr.Zero : InputLanguageSwitch.Active(Editor.Handle);
+            Func<bool> current = delegate
             {
-                string result;
-                bool converted;
-                using (var spelling = new WindowsSpelling())
-                    result = new Corrector(spelling).Apply(original, options, true, true, out converted);
+                return !IsDisposed && !Disposing && editorRevision == revision && Editor.Text == original &&
+                    Editor.SelectionStart == start && Editor.SelectionLength == length && SameRules(options);
+            };
+            // Avoid tabbing into a settings control when disabling the active button.
+            if (ContainsFocus && Editor.Focus()) Editor.Select(start, length);
+            SetAnalysisBusy(preview ? reviewButton : check);
+            try
+            {
+                string result = null;
+                bool converted = false;
+                CorrectionReview review = null;
                 try
                 {
-                    BeginInvoke(new Action(delegate
+                    await Task.Run(delegate
                     {
-                        check.Enabled = Editor.TextLength != 0;
-                        check.Text = "Исправить";
-                        if (Editor.Text != original || settings.Replacements != options.Replacements ||
-                            settings.Exceptions != options.Exceptions || settings.Spelling != options.Spelling) return;
-                        if (result != original)
+                        using (var spelling = new WindowsSpelling())
                         {
-                            Editor.SelectAll();
-                            Editor.SelectedText = result;
+                            var engine = new Corrector(spelling);
+                            if (preview) review = CorrectionReview.Create(engine, original, options);
+                            else result = engine.Apply(original, options, true, true, out converted);
                         }
-                        Editor.SelectionStart = Editor.TextLength;
-                        if (!ContainsFocus || !Editor.Focus() || paused || result == original || Editor.Text != result ||
-                            !InputLanguageSwitch.ShouldSwitch(settings, converted, initial)) return;
-                        var target = Target.Current();
-                        if (target != null && target.Focus == Editor.Handle)
-                            InputLanguageSwitch.Request(target, initial);
-                    }));
+                    });
                 }
-                catch (InvalidOperationException) { } // Closed while checking.
-            });
+                catch (Exception)
+                {
+                    if (current() && ContainsFocus)
+                        MessageBox.Show(this, "Не удалось проверить текст. Исходный текст сохранён.",
+                            "Правка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (!current() || !ContainsFocus) return;
+                if (preview)
+                {
+                    using (var dialog = new ReviewDialog(review, Editor.MaxLength))
+                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    if (!current()) return;
+                    result = review.Result();
+                }
+                if (!ReplaceText(original, result)) return;
+                if (preview)
+                {
+                    if (review.ExclusionCount > 0)
+                    {
+                        settings.Exceptions = review.Exceptions;
+                        save();
+                    }
+                    return;
+                }
+                if (!Editor.Focused || paused || result == original ||
+                    !InputLanguageSwitch.ShouldSwitch(settings, converted, initial)) return;
+                var target = Target.Current();
+                if (target != null && target.Focus == Editor.Handle) InputLanguageSwitch.Request(target, initial);
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing) SetAnalysisBusy(null);
+            }
         }
     }
 }
