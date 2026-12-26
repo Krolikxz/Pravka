@@ -9,6 +9,7 @@ namespace Pravka
     {
         private static void VocabularyChecks()
         {
+            TechnicalRanges();
             foreach (var pair in new[] {
                 new[] { "заверщай работу после аппурва", "Завершай работу после аппрува" },
                 new[] { "хочу аппрву на коммти", "Хочу аппрув на коммит" },
@@ -83,9 +84,62 @@ namespace Pravka
             Full("k.,k.", "Люблю.");
         }
 
+        private static void TechnicalRanges()
+        {
+            var options = new Settings { Capitals = false, Punctuation = false, Windows = false,
+                Replacements = Personal("апрв=аппрув") };
+            foreach (string sample in new[] {
+                "Git checkout ckjdj", "GIT CHECKOUT ckjdj", "git.exe checkout ckjdj", "$ git checkout ckjdj",
+                @"PS C:\code> git checkout ckjdj", @"C:\dev>git checkout ckjdj", "> npm run апрв",
+                "git add . && git checkout ckjdj", "python -m pip install ckjdj", "pip3 install ckjdj",
+                "docker-compose run ckjdj", "git commit -m \"апрв. превет, затем ckjdj\"",
+                "git commit -m “проетк. превет”", "const апрв = 2;", "if (апрв == 1) return ckjdj;",
+                "name = \"длинное апрв имя\"", "введи команду git checkout ckjdj", "набери: npm install ckjdj",
+                @"открой ""C:\Мои апрв документы\файл.txt""", @"открой «C:\Мои превет документы\файл.txt»",
+                @"открой ""\\server\Мои ckjdj документы\файл""", "открой '/home/user/мои апрв файлы'",
+                @"открой ""%USERPROFILE%\мои превет файлы""", @"открой ""C:\мои апрв",
+                @"открой ""C:\мои превет документы"",апрв.рф" })
+            {
+                bool converted;
+                Equal(sample, engine.Apply(sample, options, true, true, out converted), "protected range " + sample);
+                Equal(false, converted, "no layout change in " + sample);
+                Typing(sample, sample, options);
+            }
+            foreach (var pair in new[] {
+                new[] { "апрв и \"C:\\мои апрв папки\" апрв", "аппрув и \"C:\\мои апрв папки\" аппрув" },
+                new[] { "открой «C:\\путь с апрв»,апрв", "открой «C:\\путь с апрв»,аппрув" },
+                new[] { "git status. превет", "git status. привет" },
+                new[] { "git diff — скинь апрв", "git diff — скинь аппрув" },
+                new[] { "выполни Git checkout ckjdj, затем пришли апрв", "выполни Git checkout ckjdj, затем пришли аппрув" },
+                new[] { "Git Bash и проетк", "Git Bash и проект" },
+                new[] { "Python 3 и проетк", "Python 3 и проект" },
+                new[] { "Docker Desktop и проетк", "Docker Desktop и проект" },
+                new[] { "GitHub Actions одобрил коммти", "GitHub Actions одобрил коммит" },
+                new[] { "перейди на https://пример.рф/апрв и напиши ckjdj", "перейди на https://пример.рф/апрв и напиши слово" } })
+            {
+                Equal(pair[1], engine.Apply(pair[0], options, true, true), "prose next to code " + pair[0]);
+                Typing(pair[0], pair[1], options);
+            }
+            Equal("напиши \"это апрв тест\"@пример.рф, аппрув", engine.Apply(
+                "напиши \"это апрв тест\"@пример.рф, апрв", options, true, true), "complete quoted email address");
+            Equal("скажи \"это аппрув тест\"", engine.Apply("скажи \"это апрв тест\"", options, true, true),
+                "ordinary quotation");
+            Full("git status. превет", "git status. Привет.");
+            Full("Открой «C:\\Мои превет документы» и проверь проетк", "Открой «C:\\Мои превет документы» и проверь проект.");
+            Full("Git checkout ckjdj\r\nпревет", "Git checkout ckjdj\r\nПривет.");
+            Full("Открой \"C:\\Мои превет\r\nпроетк", "Открой \"C:\\Мои превет\r\nПроект.");
+            Live("git checkout ckjdj — ghbdtn ", "git checkout ckjdj — привет ");
+        }
+
         private static void VocabularyWithWindows(Corrector combined)
         {
             var options = new Settings { Capitals = false, Punctuation = false };
+            foreach (string sample in new[] { @"Открой «C:\Мои автмообиль документы\файл.txt»",
+                @"PS C:\dev> git checkout ckjdj", "npm run автмообиль", "const превет = 0;" })
+            {
+                Equal(sample, combined.Apply(sample, defaults, true, true), "protected with Windows " + sample);
+                Equal(sample + " ", combined.Apply(sample + " ", defaults, false, true), "live with Windows " + sample);
+            }
             foreach (string word in ("парсинг созвона созвоне созвон нейронку закоммить протестить форкнуть " +
                 "хоткей разраб бэклог проджект стипуху курсача дипломке матане препод аппрув аппрувы " +
                 "аппрувни домашку фидбэк фидбек лингвистика ахаха мемчик загугли хейтер рилсы " +
