@@ -24,17 +24,30 @@ namespace Pravka
             "он она оно они это мне тебе ему ей нам вам им у всё все не хотелось");
         private static readonly HashSet<string> Modifier = Words(
             "не уже ещё еще снова срочно быстро хорошо лучше вовремя обязательно");
+        private static readonly HashSet<string> BeforeSoon = Words("должен должна должно должны нужно надо необходимо");
 
+        // «Надеюсь» can introduce a separate predicate even without a typed
+        // comma, as in «надеюсь, запустится сервер».
         private static readonly HashSet<string> Governors = Words(
             "пытаться попытаться стараться намереваться собираться планировать хотеть решить согласиться " +
-            "надеяться стремиться научиться постараться отказаться успеть попробовать");
+            "стремиться научиться постараться отказаться успеть попробовать");
         private static readonly HashSet<string> Adverbs = Words(
-            "не уже сейчас скоро завтра сегодня быстро хорошо плохо снова автоматически");
+            "не уже сейчас скоро завтра сегодня быстро хорошо плохо снова автоматически обязательно");
         // An arbitrary inanimate noun can govern the infinitive itself
         // («желание встретиться», «время учиться»).
         private static readonly HashSet<string> DeviceSubjects = Words(
             "программа приложение устройство файл документ система браузер компьютер сервер телефон " +
-            "ноутбук принтер страница окно сайт данные экран загрузка обновление");
+            "ноутбук принтер страница окно сайт данные экран загрузка обновление процесс сборка " +
+            "проверка установка тестирование сеанс сессия скрипт тест");
+        // For terms missing from OpenCorpora, require both an explicit
+        // subject form and an event verb. Never infer number from a suffix.
+        private static readonly HashSet<string> SingleEvent = Words(
+            "автотест бэкап бекап билд вебинар деплой созвон стендап");
+        private static readonly HashSet<string> MultipleEvents = Words(
+            "автотесты бэкапы бекапы билды вебинары деплои созвоны стендапы");
+        private static readonly HashSet<string> EventVerbs = Words(
+            "начаться начинаться завершиться завершаться закончиться заканчиваться запуститься запускаться " +
+            "отмениться переноситься состояться остановиться продолжиться прерваться");
 
         private static readonly Regex Personal = new Regex(
             @"\A(?:(?:он|она|оно|это) )?(?:мне|тебе|ему|ей|нам|вам|им) (?:это )?(?:(?:очень|не|тоже) )?" +
@@ -72,6 +85,7 @@ namespace Pravka
             // Bare «может» can mean «возможно», e.g. «Может, получится».
             if (last == 2 && words[1] == "может")
                 return words[0] == "не" || words[0] == "он" || words[0] == "она";
+            if (last == 2 && words[1] == "скоро") return BeforeSoon.Contains(words[0]);
             if (last == 2 && !Modifier.Contains(words[1])) return false;
             if (Future.Contains(words[0]) || Modal.Contains(words[0])) return true;
             bool found = false;
@@ -93,6 +107,9 @@ namespace Pravka
             // «Ошибится» is not a finite form (the verb is «ошибётся»).
             // For an unknown spelling, check the candidate in the dictionary.
             bool unknown = forms.Length == 0;
+            // The bundled dictionary lacks the reflexive «запуститься».
+            // Use only its two exact future forms, never a suffix guess.
+            if (unknown && !future && (word == "запустится" || word == "запустятся")) return "запуститься";
             if (unknown) forms = Morphology.Analyze(AddSoftSign(word));
             string lemma = null;
             foreach (var form in forms)
@@ -113,7 +130,13 @@ namespace Pravka
         {
             if (words.Length > 3 || (words.Length == 3 && !Adverbs.Contains(words[1]))) return null;
             bool? plural = null;
-            foreach (var s in Morphology.Analyze(words[0]))
+            var subjects = Morphology.Analyze(words[0]);
+            if (subjects.Length == 0 && EventVerbs.Contains(words[words.Length - 1]))
+            {
+                if (SingleEvent.Contains(words[0])) plural = false;
+                else if (MultipleEvents.Contains(words[0])) plural = true;
+            }
+            foreach (var s in subjects)
             {
                 if (!s.Standard || !s.Has("nomn") || s.Has("Abbr")) continue;
                 if (!(s.Has("NPRO") && s.Has("3per")) &&
@@ -123,7 +146,10 @@ namespace Pravka
             }
             if (!plural.HasValue) return null;
             string result = null;
-            foreach (var form in Morphology.Analyze(words[words.Length - 1]))
+            string word = words[words.Length - 1];
+            var verbs = Morphology.Analyze(word);
+            if (word == "запуститься" && verbs.Length == 0) return plural.Value ? "запустятся" : "запустится";
+            foreach (var form in verbs)
             {
                 if (!form.Standard) continue;
                 string candidate = Morphology.ThirdPerson(form, plural.Value);

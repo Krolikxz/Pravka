@@ -199,6 +199,18 @@ namespace Pravka
             return pos == input.Length ? result.ToString() : null;
         }
 
+        private static bool HasReflexiveTarget(MatchCollection matches, int first)
+        {
+            for (int k = first + 1; k < matches.Count && k <= first + 2; k++)
+            {
+                string word = matches[k].Value, replacement;
+                if (ReflexiveVerbs.IsTarget(word) || (word.EndsWith("тса", StringComparison.OrdinalIgnoreCase) &&
+                    Known.TryGetValue(word.ToLowerInvariant(), out replacement) && ReflexiveVerbs.IsTarget(replacement)))
+                    return true;
+            }
+            return false;
+        }
+
         private string FindPhrase(string text, MatchCollection matches, int first,
             bool whole, bool atStart, Settings settings, TextProtection protection, out int last)
         {
@@ -207,11 +219,8 @@ namespace Pravka
             string key = "";
             int start = matches[first].Index, end = start;
             string initial = matches[first].Value.ToLowerInvariant();
-            bool contextual = ContextSpelling.CanStart(initial);
             // Avoid parsing every word as a possible subject or modal verb.
-            if (!contextual)
-                for (int k = first + 1; k < matches.Count && k <= first + 2; k++)
-                    if (ReflexiveVerbs.IsTarget(matches[k].Value)) { contextual = true; break; }
+            bool contextual = ContextSpelling.CanStart(initial) || HasReflexiveTarget(matches, first);
             if (!contextual && !PhraseStarts.Contains(initial.Replace('ё', 'е'))) return null;
             bool clause = false;
             string leading = null;
@@ -230,12 +239,14 @@ namespace Pravka
                 if (original != lower && original != UpperFirst(lower) && original != original.ToUpperInvariant()) break;
                 if (settings.ProtectedWord(original) || protection.At(part.Index) ||
                     settings.Replacements.IsSource(lower)) break;
-                // In the editor, apply a known typo in the governor before
-                // checking agreement, as happens naturally while typing.
+                // In the editor, fix a misspelt governor or subject first,
+                // just as when the user types one word at a time.
                 string replacement;
                 if (whole && contextual && j == first && Known.TryGetValue(initial, out replacement) &&
-                    ReflexiveVerbs.CanStart(replacement) && !settings.ProtectedWord(replacement))
-                    leading = Spell(text, matches, first, atStart, protection, settings);
+                    !settings.ProtectedWord(replacement) &&
+                    (ReflexiveVerbs.CanStart(replacement) ||
+                     (replacement.IndexOf(' ') < 0 && HasReflexiveTarget(matches, first))))
+                    leading = PersonalWord(Spell(text, matches, first, atStart, protection, settings), settings);
                 key += lower.Replace('ё', 'е');
                 if (j == first || (!whole && j != matches.Count - 1)) continue;
 
@@ -243,13 +254,15 @@ namespace Pravka
                 {
                     string fragment = leading == null ? text.Substring(start, end - start) :
                         leading + text.Substring(start + initial.Length, end - start - initial.Length);
-                    // A misspelt object can disambiguate «завещай» too.
-                    // Only use explicit spellings, never a guess from Windows.
-                    if (j == first + 1 && ContextSpelling.IsEndCommand(initial) &&
-                        Known.TryGetValue(lower, out replacement) && !settings.ProtectedWord(replacement))
+                    // Resolve a known typo before checking «завещай процес»
+                    // or «должен заверщится». Leave personal choices intact.
+                    if (Known.TryGetValue(lower, out replacement) && !settings.ProtectedWord(replacement) &&
+                        ((j == first + 1 && ContextSpelling.IsEndCommand(initial)) ||
+                         (ReflexiveVerbs.IsTarget(replacement) && replacement.IndexOf(' ') < 0 &&
+                          !settings.Replacements.IsSource(replacement) && !settings.Replacements.IsTarget(replacement))))
                     {
-                        string noun = Spell(text, matches, j, atStart, protection, settings);
-                        fragment = fragment.Substring(0, initial.Length + 1) + PersonalWord(noun, settings);
+                        string corrected = Spell(text, matches, j, atStart, protection, settings);
+                        fragment = fragment.Substring(0, fragment.Length - original.Length) + PersonalWord(corrected, settings);
                     }
                     string correction = ContextSpelling.Match(fragment, text, start, end, atStart, whole, settings);
                     if (correction != null)

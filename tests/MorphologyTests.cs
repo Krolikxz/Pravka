@@ -134,7 +134,51 @@ namespace Pravka
             Full("`можно зарегистрируется`", "`можно зарегистрируется`");
             Live("Файл обновиться_2 ", "Файл обновиться_2 ");
 
+            foreach (var example in new[] {
+                new[] { "Процесс должен заверщится.", "Процесс должен завершиться." },
+                new[] { "Сборка должна скоро заверщится.", "Сборка должна скоро завершиться." },
+                new[] { "Можнно заверщится.", "Можно завершиться." },
+                new[] { "Процес заверщиться.", "Процесс завершится." },
+                new[] { "Сзовон завтра состояться.", "Созвон завтра состоится." },
+                new[] { "Автотсет заверщиться.", "Автотест завершится." },
+                new[] { "Автотесты скоро запуститься.", "Автотесты скоро запустятся." },
+                new[] { "Деплой завершиться.", "Деплой завершится." },
+                new[] { "Бэкапы завершиться.", "Бэкапы завершатся." },
+                new[] { "Вебинары начаться.", "Вебинары начнутся." },
+                new[] { "Созвон обязательно состояться.", "Созвон обязательно состоится." },
+                new[] { "Сессия скоро начаться.", "Сессия скоро начнётся." },
+                new[] { "Программа запуститься.", "Программа запустится." },
+                new[] { "Нужно находитса в классе.", "Нужно находиться в классе." },
+                new[] { "Нужно быстро запустится.", "Нужно быстро запуститься." },
+                new[] { "Автотесты запуститься должны.", "Автотесты запуститься должны." },
+                new[] { "Время учиться.", "Время учиться." },
+                new[] { "Нам нужно запуститься.", "Нам нужно запуститься." } })
+            {
+                Typing(example[0], example[1], defaults);
+                Full(example[0], example[1]);
+            }
+            Live("Автотесты запуститься ", "Автотесты запуститься ");
+            Live("ДЕПЛОЙ ЗАВЕРЩИТЬСЯ  ", "ДЕПЛОЙ ЗАВЕРШИТСЯ. ");
+            Live("Должен\u00a0заверщится ", "Должен\u00a0завершиться ");
+            Live("Будет запустится ", "Будет запустится ");
+            Live("Созвон учиться.", "Созвон учиться.");
+            Live("Созвона завершиться.", "Созвона завершиться.");
+            Live("Скрипт запуститься_2 ", "Скрипт запуститься_2 ");
+            Full("`автотсет заверщиться`", "`автотсет заверщиться`");
             var settings = new Settings { Capitals = false, Punctuation = false, Windows = false };
+            foreach (string uncertain in new[] { "надеюсь скоро запустится сервер", "я надеюсь скоро закончится дождь",
+                "надеюсь скоро начнётся урок", "я надеюсь скоро запустятся тесты", "надеюсь запустится сервер",
+                "надеюсь скоро встретиться", "мы надеемся, что проверка завершится", "я решил скоро начнётся дождь" })
+            {
+                Typing(uncertain, uncertain, settings);
+                Equal(uncertain, engine.Apply(uncertain, settings, true, true), "ambiguous governor " + uncertain);
+            }
+            Equal("автотесты запуститься.", engine.Apply("автотесты запуститься.", settings, false, false),
+                "cropped event subject");
+            settings.Exceptions = "автотесты, заверщится";
+            const string protectedEvents = "автотесты запуститься. процесс должен заверщится";
+            Equal(protectedEvents, engine.Apply(protectedEvents, settings, true, true), "event exceptions");
+            settings.Exceptions = "";
             Equal("ученики учиться.", engine.Apply("ученики учиться.", settings, false, false), "cropped subject");
             Equal("ученики учатся.", engine.Apply("ученики учиться.", settings, false, true), "uncropped subject");
             const string sample = "можно зарегистрируется. дети учиться. в течении двух недель";
@@ -142,6 +186,7 @@ namespace Pravka
             Equal(sample, engine.Apply(sample, settings, true, true), "excluded words in dictionary rules");
             settings.Exceptions = "";
             settings.Spelling = false;
+            Equal(protectedEvents, engine.Apply(protectedEvents, settings, true, true), "event rules off");
             Equal(sample, engine.Apply(sample, settings, true, true), "dictionary rules off");
         }
     }

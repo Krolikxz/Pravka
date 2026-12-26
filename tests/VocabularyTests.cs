@@ -13,6 +13,19 @@ namespace Pravka
             VocabularyPunctuation();
             foreach (var pair in new[] {
                 new[] { "заверщай работу после аппурва", "Завершай работу после аппрува" },
+                new[] { "мы получили аппурвы и заверщаем проверку", "Мы получили аппрувы и завершаем проверку" },
+                new[] { "зааппурвь коммти передсозвоном", "Зааппрувь коммит перед созвоном" },
+                new[] { "заапурвь коммти", "Заапрувь коммит" },
+                new[] { "мы получили аппурв на запуск автотсетов", "Мы получили аппрув на запуск автотестов" },
+                new[] { "не заверщай процесс безаппрува", "Не завершай процесс без аппрува" },
+                new[] { "линвистка занимается линвистикой", "Лингвистка занимается лингвистикой" },
+                new[] { "я оставил решебинк вобщаге", "Я оставил решебник в общаге" },
+                new[] { "я забыл зачётку насеминаре", "Я забыл зачётку на семинаре" },
+                new[] { "пора идти напересдачу", "Пора идти на пересдачу" },
+                new[] { "скинь сркины вчатик", "Скинь скрины в чатик" },
+                new[] { "в общаге после пар", "В общаге после пар" },
+                new[] { "я общаюсь с лингвисткой", "Я общаюсь с лингвисткой" },
+                new[] { "с новым апрувом и аппрувом", "С новым апрувом и аппрувом" },
                 new[] { "хочу аппрву на коммти", "Хочу аппрув на коммит" },
                 new[] { "линвистика и морфолгия", "Лингвистика и морфология" },
                 new[] { "домакша у преопда", "Домашка у препода" },
@@ -70,6 +83,8 @@ namespace Pravka
             options.Spelling = false;
             Typing("заверщай и не завещай процесс", "заверщай и не завещай процесс", options);
             Equal(false, DomainLexicon.Accepts("парсинн"), "exact forms only");
+            foreach (string typo in new[] { "автотсет", "решебинк", "учёткка", "автотести", "смерджт", "тегнутт" })
+                Equal(false, DomainLexicon.Accepts(typo), "avoid accepting misspelling " + typo);
             Equal(false, DomainLexicon.IsNoun("чекнуть"), "slang verb cannot stand in for noun");
             foreach (string command in new[] { "git checkout xfn", "npm install xfn", "return bpb;",
                 "const bpb = 0;", "git checkout ckjdj", "  git switch ghbdtn", "docker run rjhf,km",
@@ -185,7 +200,13 @@ namespace Pravka
             foreach (string word in ("парсинг созвона созвоне созвон нейронку закоммить протестить форкнуть " +
                 "хоткей разраб бэклог проджект стипуху курсача дипломке матане препод аппрув аппрувы " +
                 "аппрувни домашку фидбэк фидбек лингвистика ахаха мемчик загугли хейтер рилсы " +
-                "вайбовый тильт спавнится алерты кринжом чеклист").Split())
+                "вайбовый тильт спавнится алерты кринжом чеклист " +
+                "автотест автотестами раннеры свитчеру хендлер бандле редиректом неймингом роутинге " +
+                "кодингу промтах учётку учёток лендингом коммитьте смерджим скриньте " +
+                "магистрантка магистранткой информатичку решебник решебниками студиком целевики " +
+                "практичек семинарке читзал линалом зачёток контролькой стипух повышенки дзшек " +
+                "донатер донатят фармить руинит триггернул лагнуло войсиком эмодзик скринить " +
+                "респектую разбань тегнуть заскринят скроллить зарепостили загуглят").Split())
             {
                 Equal(true, DomainLexicon.Accepts(word) || Morphology.Analyze(word).Length > 0, "recognized " + word);
                 string text = "Проверяем " + word;
@@ -196,6 +217,12 @@ namespace Pravka
                 "когда мы закончим созвон я пришлю отчёт", defaults, true, true), "clause with domain noun");
             Equal("Не завершай процесс.", combined.Apply("не завещай процесс", defaults, true, true), "context with Windows");
             Equal("Жду аппрув.", combined.Apply("жду аппурв", defaults, true, true), "typo with Windows");
+            Equal("Автотесты скоро запустятся.", combined.Apply("автотесты скоро запуститься", defaults, true, true),
+                "event predicate with Windows");
+            Equal("Сборка должна завершиться.", combined.Apply("сборка должна заверщится", defaults, true, true),
+                "verb typo and ending with Windows");
+            Equal("Лингвистка занимается лингвистикой.", combined.Apply("линвистка занимается линвистикой",
+                defaults, true, true), "distinguish the profession from the subject");
             foreach (string title in new[] { "Пайтон", "Пайтоне", "Госам", "Жизово", "Вотсапе", "Пингану", "Разбан", "Хеллоу" })
             {
                 Equal(title, combined.Apply(title, options, true, true), "title term " + title);
@@ -299,6 +326,8 @@ namespace Pravka
                 new[] { "не завещай прц", "не завершай процесс" },
                 new[] { "он стлл", "он стл" },
                 new[] { "нжн учится", "нужно учиться" },
+                new[] { "нжн заверщится", "нужно завершиться" },
+                new[] { "прц заверщиться.", "процесс завершится." },
                 new[] { "прц ключ=апрув @апрув", "процесс ключ=апрув @апрув" } })
             {
                 Typing(example[0], example[1], options);
@@ -319,6 +348,15 @@ namespace Pravka
             Typing("не завещай процесс", "не заканчивай процесс", options);
             Equal("не заканчивай процесс", engine.Apply("не завещай процесс", options, true, true),
                 "context produces personal key");
+            options.Replacements = Personal("процесс=скрипт\nавтотест=тест");
+            Typing("процес заверщиться.", "скрипт завершится.", options);
+            Equal("скрипт завершится.", engine.Apply("процес заверщиться.", options, true, true), "personal subject");
+            Equal("тест запустится.", engine.Apply("автотсет запуститься.", options, true, true), "personal event");
+            options.Replacements = Personal("завершиться=закончиться");
+            Typing("должен заверщится", "должен закончиться", options);
+            Equal("должен закончиться", engine.Apply("должен заверщится", options, true, true), "personal infinitive");
+            options.Exceptions = "заверщится";
+            Typing("должен заверщится", "должен заверщится", options);
         }
 
         private static void RenderPersonal()
