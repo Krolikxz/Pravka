@@ -432,6 +432,18 @@ namespace Pravka
         public string Apply(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted,
             bool allowLong = false)
         {
+            return Run(text, settings, whole, startsAtBeginning, out converted, allowLong, null);
+        }
+
+        internal string ForReview(string text, Settings settings, ReviewTrace trace)
+        {
+            bool converted;
+            return Run(text, settings, true, true, out converted, false, trace);
+        }
+
+        private string Run(string text, Settings settings, bool whole, bool startsAtBeginning, out bool converted,
+            bool allowLong, ReviewTrace trace)
+        {
             converted = false;
             if (String.IsNullOrEmpty(text)) return text;
             var protection = new TextProtection(text);
@@ -439,6 +451,7 @@ namespace Pravka
             {
                 string mapped = Layout.Apply(text, settings, dictionary, whole, startsAtBeginning, protection);
                 converted = mapped != text;
+                if (converted && trace != null) trace.Layout(text, mapped);
                 text = mapped;
             }
             // Resolve explicit pairs before looking for a phrase, so the button
@@ -447,9 +460,15 @@ namespace Pravka
             bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
             if (personal)
             {
-                string mapped = Word.Replace(text, m => (!startsAtBeginning && m.Index == 0) ||
-                    (!whole && !AtCaret(text, m.Index + m.Length)) || protection.At(m.Index)
-                    ? m.Value : PersonalWord(m.Value, settings));
+                string mapped = Word.Replace(text, m =>
+                {
+                    if ((!startsAtBeginning && m.Index == 0) || (!whole && !AtCaret(text, m.Index + m.Length)) ||
+                        protection.At(m.Index)) return m.Value;
+                    string value = PersonalWord(m.Value, settings);
+                    if (trace != null)
+                        trace.Replace(m.Index + trace.Length - text.Length, m.Value, value, ReviewTrace.Rule.Personal);
+                    return value;
+                });
                 if (mapped != text)
                 {
                     text = mapped;
@@ -493,21 +512,40 @@ namespace Pravka
                     if (!protect && (i == 0 || !settings.ProtectedWord(matches[i - 1].Value)))
                         context = AddComma(context, word, settings, end < text.Length && text[end] == '.');
                     output.Length = offset;
-                    output.Append(truncated ? context.Substring(1) : context);
+                    string updated = truncated ? context.Substring(1) : context;
+                    if (trace != null) trace.Replace(offset, before, updated, ReviewTrace.Rule.Punctuation);
+                    output.Append(updated);
                 }
                 if (!protect && settings.Capitals && StartsSentence(context, word)) word = UpperFirst(word);
+                if (trace != null && (phrase != null || word != m.Value))
+                {
+                    string source = text.Substring(m.Index, end - m.Index);
+                    var rule = String.Equals(source, word, StringComparison.OrdinalIgnoreCase) ? ReviewTrace.Rule.Capital :
+                        phrase != null ? ReviewTrace.Rule.Context :
+                        personal && settings.Replacements.IsTarget(word.ToLowerInvariant()) ? ReviewTrace.Rule.Personal :
+                        ReviewTrace.Rule.Spelling;
+                    trace.Replace(output.Length, source, word, rule);
+                }
                 output.Append(word);
             }
             output.Append(text, consumed, text.Length - consumed);
             string result = output.ToString();
             bool finish = settings.Punctuation && processedLast && !protection.KeepEnding;
             if (finish)
-                result = SpaceBeforeMark.Replace(result, "$1$2");
+            {
+                string spaced = SpaceBeforeMark.Replace(result, "$1$2");
+                if (trace != null) trace.Replace(0, result, spaced, ReviewTrace.Rule.Punctuation);
+                result = spaced;
+            }
             bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
             bool statement = false;
             if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))
-                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement, allowLong);
-            return finish && (whole || doubleSpace) ? Finish(result, doubleSpace, statement) : result;
+                result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement,
+                    allowLong, trace);
+            if (!finish || (!whole && !doubleSpace)) return result;
+            string final = Finish(result, doubleSpace, statement);
+            if (trace != null) trace.Replace(0, result, final, ReviewTrace.Rule.Punctuation);
+            return final;
         }
     }
 }

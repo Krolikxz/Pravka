@@ -36,7 +36,7 @@ namespace Pravka
         private static bool Space(char c) { return c == ' ' || c == '\u00a0' || c == '\t'; }
 
         internal static string Apply(string text, Settings settings, bool whole, bool atStart, bool doubleSpace,
-            out bool statement, bool allowLong = false)
+            out bool statement, bool allowLong = false, ReviewTrace trace = null)
         {
             statement = false;
             int limit = text.Length;
@@ -72,7 +72,9 @@ namespace Pravka
                     report = Analyze(fragment, settings);
                 if (report == null || report.Suggestion == null) continue;
                 if (output == null) output = new StringBuilder(text.Length);
-                output.Append(text, consumed, start - consumed).Append(report.Suggestion);
+                output.Append(text, consumed, start - consumed);
+                if (trace != null) trace.Sentence(output.Length, report);
+                output.Append(report.Suggestion);
                 consumed = end;
             }
             if (output == null) return text;

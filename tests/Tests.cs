@@ -283,6 +283,8 @@ namespace Pravka
             PunctuationChecks();
             ClauseSequenceChecks();
             ReportedClauseChecks();
+            CorrectionReviewChecks();
+            ReviewHintChecks();
             LongPreviewChecks();
             ExternalSentenceChecks();
             ConjunctionChecks();

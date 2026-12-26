@@ -1,0 +1,129 @@
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+
+namespace Pravka
+{
+    // Review only. Match all the words that justify a suggestion, but
+    // return just the editable part, with offsets in the original document.
+    internal static class ReviewHints
+    {
+        private const string Gap = @"[ \u00a0]";
+        private const string Clothes = "(?:пальто|плащ|куртку|шапку|шарф|перчатки|брюки|джинсы|платье|" +
+            "рубашку|футболку|свитер|костюм|пиджак|шубу|носки|ботинки|сапоги|кроссовки|туфли)";
+        private const string Charge = "(?:проезд|поездку|билеты?|доставку|заказ|покупку|обучение|" +
+            "услуги|услугу|подписку|проживание|аренду)";
+        private const string Ongoing = "(?:ть|л[аои]?|й(?:те)?|ю|ешь|ет|ем|ете|ют)";
+        private const string Dress = "(?<dress>оде(?:ть|л[аои]?|н(?:у|ешь|ет|ем|ете|ут|ь(?:те)?)|ва" +
+            Ongoing + "))" + Gap + Clothes;
+        // Keep the verb outside the edit so an automatic initial capital
+        // and the optional preposition change can be selected independently.
+        private const string Pay = "опла(?:чу|т(?:и(?:ть|л[аои]?|шь|т|м|те)?|ят)|чива" + Ongoing +
+            ")" + Gap + "(?<pay>за" + Gap + "(?<charge>" + Charge + "))";
+        // «В этот день рождение ребёнка зарегистрировали» is a date followed
+        // by a new noun group, even though the same two words are adjacent.
+        private const string Birthday = @"(?<!\b(?:в|на)" + Gap + "(?:этот|тот|следующий|такой|каждый|первый|последний)" +
+            "(?:" + Gap + "же)?" + Gap + ")(?:день|дня|дню|дн[её]м|дне|дни|дней)" + Gap + "(?<birth>рождение)";
+        private const string Miss = "(?:скуча" + Ongoing + "|соскучил(?:ся|ась|ись))" +
+            Gap + "(?<miss>за" + Gap + "(?:мной|мною|тобой|тобою|ним|ней|нею|ними))";
+
+        // «Храни это в тайне от коллег» is correct. Require a verb denoting
+        // the action performed secretly, as well as an explicit «от кого».
+        private const string Action = "(?:с?делал[аи]?|работал[аи]?|действовал[аи]?|встречал(?:ся|ась|ись)|" +
+            "переписывал(?:ся|ась|ись)|(?:под)?готовил[аи]?|поступил[аи]?|купил[аи]?|уехал[аи]?)";
+        private const string Secret = "(?<secret>в" + Gap + "тайне)" + Gap + "от" + Gap +
+            "(?:коллег|родителей|друзей|начальства|семьи|брата|сестры|меня|тебя|него|не[её]|них|нас|вас|всех)";
+        private static readonly Regex Phrase = new Regex(
+            @"(?<![\p{L}\p{M}\d_@#$/\\\-])(?:" +
+            Dress + "|" + Pay + "|" + Birthday + "|" + Miss +
+            "|" + Action + Gap + "(?:(?:это|вс[её]|сюрприз|подарок)" + Gap + ")?" + Secret +
+            "|" + Secret + Gap + "(?:я|он|она|они|мы)" + Gap + Action +
+            @")(?![\p{L}\p{M}\d_@#$/\\\-])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        private static readonly Regex Word = new Regex("[а-яёА-ЯЁ]+");
+
+        private static string MatchCase(string original, string replacement)
+        {
+            if (original == original.ToUpperInvariant()) return replacement.ToUpperInvariant();
+            return Char.IsUpper(original[0]) ? Char.ToUpperInvariant(replacement[0]) + replacement.Substring(1) : replacement;
+        }
+
+        private static bool Allowed(string text, Settings settings)
+        {
+            foreach (Match m in Word.Matches(text))
+            {
+                string lower = m.Value.ToLowerInvariant();
+                if (m.Value != MatchCase(m.Value, lower) || settings.ProtectedWord(lower) ||
+                    settings.Replacements.IsSource(lower) || settings.Replacements.IsTarget(lower)) return false;
+            }
+            return true;
+        }
+
+        private static string Dative(string pronoun)
+        {
+            switch (pronoun.ToLowerInvariant())
+            {
+                case "мной": case "мною": return "мне";
+                case "тобой": case "тобою": return "тебе";
+                case "ним": return "нему";
+                case "ней": case "нею": return "ней";
+                case "ними": return "ним";
+                default: throw new ArgumentException("Неизвестная форма местоимения.");
+            }
+        }
+
+        private static ReviewChange Suggest(Match phrase, Settings settings)
+        {
+            Group edit;
+            string after, reason, category;
+            if ((edit = phrase.Groups["dress"]).Success)
+            {
+                after = MatchCase(edit.Value, "на" + edit.Value.Substring(1).ToLowerInvariant());
+                category = "Выбор слова";
+                reason = "Предмет одежды надевают, а человека одевают.";
+            }
+            else if ((edit = phrase.Groups["pay"]).Success)
+            {
+                after = phrase.Groups["charge"].Value;
+                category = "Управление";
+                reason = "Можно оплатить проезд или заплатить за проезд. После «оплатить» предлог «за» здесь лишний.";
+            }
+            else if ((edit = phrase.Groups["birth"]).Success)
+            {
+                after = MatchCase(edit.Value, "рождения");
+                category = "Падеж";
+                reason = "В сочетании «день рождения» второе слово отвечает на вопрос «чего?».";
+            }
+            else if ((edit = phrase.Groups["miss"]).Success)
+            {
+                string pronoun = edit.Value.Substring(3);
+                after = MatchCase(edit.Value.Substring(0, 2), "по") + edit.Value[2] + MatchCase(pronoun, Dative(pronoun));
+                category = "Управление";
+                reason = "В литературной речи употребляют «скучать по кому-либо».";
+            }
+            else
+            {
+                edit = phrase.Groups["secret"];
+                after = MatchCase(edit.Value, "втайне");
+                category = "Слитное написание";
+                reason = "В значении «тайком» пишут «втайне». Раздельно пишут, например, «держать в тайне».";
+            }
+            if (!Allowed(after, settings)) return null;
+            return new ReviewChange(edit.Index, edit.Value, after, category, reason, true);
+        }
+
+        internal static IEnumerable<ReviewChange> Find(string text, Settings settings)
+        {
+            if (!settings.Spelling || String.IsNullOrEmpty(text)) yield break;
+            TextProtection protection = null;
+            foreach (Match phrase in Phrase.Matches(text))
+            {
+                if (protection == null) protection = new TextProtection(text);
+                int end = phrase.Index + phrase.Length, i = phrase.Index;
+                while (i < end && !protection.At(i)) i++;
+                if (i < end || !Allowed(phrase.Value, settings)) continue;
+                var suggestion = Suggest(phrase, settings);
+                if (suggestion != null) yield return suggestion;
+            }
+        }
+    }
+}
