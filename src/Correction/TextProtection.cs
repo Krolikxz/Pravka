@@ -28,18 +28,16 @@ namespace Pravka
             @"[""'«“„](?:[A-Za-z]:[\\/]|\\\\|~?/|\.{1,2}[\\/]|%[\w()]+%[\\/])");
         private static readonly Regex QuotedMailbox = new Regex(
             @"(?<!\\)""(?:[^""\\\r\n]|\\[^\r\n])*""@[\w.-]+");
-        // A single unclosed backtick protects the rest of the line while typing.
-        // A fenced block can extend across lines in a pasted document.
-        private static readonly Regex Code = new Regex(@"```[\s\S]*?(?:```|\z)|`[^`\r\n]*`?");
         private readonly bool[] skip;
+        internal readonly bool KeepEnding;
 
         internal TextProtection(string text)
         {
             Match command = Command.Match(text);
-            if (!command.Success && text.IndexOfAny(Markers) < 0) return;
+            bool markdown = MarkdownProtection.Possible(text);
+            if (!markdown && !command.Success && text.IndexOfAny(Markers) < 0) return;
             skip = new bool[text.Length];
-            if (text.IndexOf('`') >= 0)
-                foreach (Match code in Code.Matches(text)) Mark(code);
+            if (markdown) KeepEnding = MarkdownProtection.Scan(text, skip);
             if (text.IndexOf('@') >= 0)
                 foreach (Match mailbox in QuotedMailbox.Matches(text)) Mark(mailbox);
             foreach (Match path in PathStart.Matches(text))
@@ -88,5 +86,19 @@ namespace Pravka
         }
 
         internal bool At(int index) { return skip != null && skip[index]; }
+
+        // Our editor owns the document. Before queueing a bounded suffix, check
+        // whether its opening delimiter would be outside the worker's view.
+        // Never request a full document from an external application.
+        internal static bool ProtectedInPreview(string document, int caret)
+        {
+            if (caret < 1 || caret > document.Length) return true;
+            string prefix = document.Substring(0, caret);
+            var ranges = new TextProtection(prefix);
+            int last = caret - 1;
+            while (last >= 0 && Edit.Space(prefix[last])) last--;
+            return last < 0 || ranges.At(last) ||
+                (ranges.KeepEnding && caret - last > 2 && Edit.Space(prefix[caret - 2]));
+        }
     }
 }

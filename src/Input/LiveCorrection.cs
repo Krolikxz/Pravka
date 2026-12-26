@@ -111,7 +111,10 @@ namespace Pravka
             var request = CreateRequest(target, null, e.KeyChar);
             editor.BeginInvoke(new Action(delegate
             {
-                if (!disposed && Current(request)) Enqueue(request);
+                if (disposed || !Current(request) || editor == null || !editor.Focused) return;
+                if (!undo && (editor.SelectionLength != 0 ||
+                    TextProtection.ProtectedInPreview(editor.Text, editor.SelectionStart))) return;
+                Enqueue(request);
             }));
         }
 

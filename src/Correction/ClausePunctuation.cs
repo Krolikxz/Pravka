@@ -129,6 +129,13 @@ namespace Pravka
                 NounAgrees(i + 1, f, true)) ? i + 1 : i;
         }
 
+        // «Его» in «я его закрыл» is an object. The nominative readings
+        // belong to the possessive adjective («его окно»).
+        private bool ObjectPronoun(int i)
+        {
+            return Has(i, "NPRO") && !words[i].Forms.Any(f => f.Has("NPRO") && f.Has("nomn"));
+        }
+
         private bool SubjectFirst(int i, int end, bool coordinated = false)
         {
             i = SubjectHead(i);
@@ -136,7 +143,7 @@ namespace Pravka
             while (verb < end && verb - i <= 4 && !Comma(verb) &&
                 (At(verb) == "не" || At(verb) == "уже" || At(verb) == "тоже" || At(verb) == "сразу" ||
                  At(verb) == "ещё" || At(verb) == "еще" || At(verb) == "бы" || At(verb) == "наконец" ||
-                 At(verb) == "обязательно" || (Has(verb, "NPRO") && !Has(verb, "nomn")))) verb++;
+                 At(verb) == "обязательно" || ObjectPronoun(verb))) verb++;
             if (verb >= end || Comma(verb) || !Pair(i, verb)) return false;
             // In «он сел и чай выпил» or «он сел и мой отчёт стал читать»
             // the second noun can be an object of a shared subject.

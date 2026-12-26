@@ -282,11 +282,14 @@ namespace Pravka
             SyntaxChecks();
             PunctuationChecks();
             ClauseSequenceChecks();
+            ReportedClauseChecks();
             LongPreviewChecks();
             ExternalSentenceChecks();
             ConjunctionChecks();
             Language();
             Context();
+            PrecisionRules();
+            MarkdownChecks();
             ReflexiveEndings();
             TechnicalText();
             UndoLearning();

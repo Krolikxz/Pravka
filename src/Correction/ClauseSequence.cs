@@ -91,13 +91,33 @@ namespace Pravka
             return At(i) == "и" || At(i) == "или" || At(i) == "либо";
         }
 
+        // «Открыто» can be an adverb («он открыто говорил») or a short
+        // participle («что окно открыто»). Require a separate, agreeing
+        // subject inside the complement. «Что» itself can be a pronoun.
+        private bool ReportedParticiple(int i)
+        {
+            int left = i - 1;
+            while (i - left <= 2 && !Comma(left + 1) &&
+                (At(left) == "не" || At(left) == "уже" || At(left) == "ещё" || At(left) == "еще")) left--;
+            if (At(left) == "всё" && (At(left + 1) == "ещё" || At(left + 1) == "еще") &&
+                At(left - 1) != "что" && !Comma(left + 1)) left--;
+            if (Comma(left + 1)) return false;
+            if (At(left) == "что")
+                return !Comma(i + 1) && Has(i + 1, "NOUN") && Pair(i + 1, i);
+            if (Comma(left) || (Has(i, "neut") && !Has(left, "neut")) || !Pair(left, i)) return false;
+            if (At(left - 1) == "что") return true;
+            return At(left - 2) == "что" && !Comma(left - 1) && words[left - 1].Forms.Any(
+                f => f.Has("ADJF") && f.Has("nomn") && NounAgrees(left, f, true));
+        }
+
         private bool IsPredicate(int i, bool infinitive)
         {
-            return Verb(i) || (infinitive && Has(i, "INFN")) || Has(i, "PRED") ||
+            if (Verb(i) || (infinitive && Has(i, "INFN")) || Has(i, "PRED") ||
                 Predicatives.Contains(At(i)) || (At(i) == "рядом" && Has(i - 1, "NPRO")) ||
-                (At(i) == "есть" && Has(i + 1, "nomn")) ||
-                ((Has(i, "ADJS") || Has(i, "PRTS")) && !Has(i, "ADVB") &&
-                    (Pair(i - 1, i) || Pair(i + 1, i)));
+                (At(i) == "есть" && Has(i + 1, "nomn"))) return true;
+            if (!Has(i, "PRTS") && !Has(i, "ADJS")) return false;
+            if (!Has(i, "ADVB") && (Pair(i - 1, i) || Pair(i + 1, i))) return true;
+            return Has(i, "PRTS") && ReportedParticiple(i);
         }
 
         private bool HasClause(int from, bool infinitive)
