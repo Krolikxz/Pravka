@@ -207,18 +207,19 @@ namespace Pravka
         private const int MaxLine = 2048;
         private readonly IntPtr handle;
         private readonly bool preview;
-        private readonly Func<bool> sentenceAllowed, writeAllowed;
+        private readonly Func<bool> sentenceAllowed, writeAllowed, canDeselect;
         private readonly bool doubleSpace;
         private static readonly int OwnPid = Process.GetCurrentProcess().Id;
 
         public NativeField(IntPtr hwnd, bool preview = false, Func<bool> sentenceAllowed = null, bool doubleSpace = true,
-            Func<bool> writeAllowed = null)
+            Func<bool> writeAllowed = null, Func<bool> canDeselect = null)
         {
             handle = hwnd;
             this.preview = preview;
             this.sentenceAllowed = sentenceAllowed;
             this.doubleSpace = doubleSpace;
             this.writeAllowed = writeAllowed;
+            this.canDeselect = canDeselect;
         }
 
         private bool CanExtend() { return sentenceAllowed != null ? sentenceAllowed() : preview; }
@@ -359,7 +360,17 @@ namespace Pravka
             {
                 if (!CanWrite()) return false;
                 Message(SetSel, from, new IntPtr(caret));
-                if (!Selection(out start, out end) || start != from || end != caret || !CanWrite()) return false;
+                if (!Selection(out start, out end) || start != from || end != caret) return false;
+                if (!CanWrite())
+                {
+                    // A key release or mouse move can cancel the edit after
+                    // EM_SETSEL. Don't leave our suffix selected for the next
+                    // keystroke. Never move a different selection or change focus.
+                    if (from != caret && canDeselect != null && canDeselect() && Editable() &&
+                        Selection(out start, out end) && start == from && end == caret && canDeselect())
+                        Message(SetSel, caret, new IntPtr(caret));
+                    return false;
+                }
                 Message(ReplaceSel, 1, replacement); // TRUE enables the field's native undo.
                 return true;
             }

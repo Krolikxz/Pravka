@@ -329,15 +329,19 @@ namespace Pravka
             Snapshot original = null;
             Snapshot context = null;
             uint inputTime = 0;
+            Func<bool> sameEditor = delegate
+            {
+                return Current(req) && (!local || (req.Point != null && req.Point.Matches(original, previewRevision)));
+            };
             Func<bool> writeAllowed = delegate
             {
-                return Current(req) && (!local || (req.Point != null && req.Point.Matches(original, previewRevision))) &&
-                    Native.KeysReleased() && Native.LastInput() == inputTime;
+                return sameEditor() && Native.KeysReleased() && Native.LastInput() == inputTime;
             };
             if (req.Source == null || req.Source.NativeHandle != IntPtr.Zero)
             {
                 if (!NativeField.Handles(req.Target.Focus)) return;
-                var native = new NativeField(req.Target.Focus, local, sentenceAllowed, req.Settings.DoubleSpace, writeAllowed);
+                var native = new NativeField(req.Target.Focus, local, sentenceAllowed, req.Settings.DoubleSpace,
+                    writeAllowed, sameEditor);
                 if (req.Source == null && req.Delimiter == '\u001a')
                 {
                     var restored = native.ReadPreviewUndo();

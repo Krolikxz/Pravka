@@ -87,7 +87,8 @@ namespace Pravka
             {
                 bool allowed = true, revokedDuringSelection = false;
                 var field = new NativeField(box.Handle, sentenceAllowed: () => false,
-                    writeAllowed: () => allowed && (!revokedDuringSelection || box.SelectionLength == 0));
+                    writeAllowed: () => allowed && (!revokedDuringSelection || box.SelectionLength == 0),
+                    canDeselect: () => allowed);
                 box.Select(line.Length, 0);
                 var first = field.Read();
                 box.Select(box.TextLength, 0);
@@ -123,11 +124,50 @@ namespace Pravka
                 revokedDuringSelection = true;
                 Equal(false, field.Replace(original, edit), "permission lost between selection and replacement");
                 Equal(text, box.Text, "denied short edits left text intact");
+                Equal(0, box.SelectionLength, "cancelled edit must not leave the suffix selected");
+                Equal(original.Position, box.SelectionStart, "cancelled edit restores the caret");
 
                 revokedDuringSelection = false;
-                box.Select(box.TextLength, 0);
                 Equal(true, field.Replace(original, edit), "short edit without long sentence permission");
                 Equal(text.Substring(0, text.Length - typo.Length) + corrected, box.Text, "only last word changed");
+            }
+        }
+
+        // Simulate cancellation between EM_SETSEL and EM_REPLACESEL on an
+        // isolated native control. No global keyboard state or focus needed.
+        private static void CancelSelection(string text, Edit edit)
+        {
+            using (var box = new TextBox { Multiline = true, WordWrap = false, Text = text })
+            {
+                bool active = true;
+                Action cancel = null;
+                var field = new NativeField(box.Handle, preview: true, writeAllowed: delegate
+                {
+                    if (box.SelectionLength == 0) return true;
+                    if (cancel != null) cancel();
+                    return false;
+                }, canDeselect: () => active);
+                box.Select(text.Length, 0);
+                var original = field.Read();
+                Equal(false, field.Replace(original, edit), "new input during native selection");
+                Equal(text, box.Text, "cancel before writing");
+                Equal(text.Length, box.SelectionStart, "return to the original caret");
+                Equal(0, box.SelectionLength, "release the temporary selection");
+                box.SelectedText = "Я";
+                Equal(text + "Я", box.Text, "next character doesn't overwrite the selected suffix");
+
+                box.Text = text;
+                box.Select(text.Length, 0);
+                cancel = () => box.Select(0, 2);
+                Equal(false, field.Replace(original, edit), "user moved the selection");
+                Equal(0, box.SelectionStart, "preserve new selection start");
+                Equal(2, box.SelectionLength, "preserve new selection length");
+
+                box.Select(text.Length, 0);
+                cancel = () => active = false;
+                Equal(false, field.Replace(original, edit), "field changed during selection");
+                Equal(edit.OldText, box.SelectedText, "no caret commands after losing the field");
+                Equal(text, box.Text, "no text changed after cancellation");
             }
         }
 
@@ -171,6 +211,8 @@ namespace Pravka
             }
             string finished = input + ".";
             var edit = Edit.SentenceDifference(finished, LongSentence + ".");
+            CancelSelection(finished, edit);
+            CancelSelection("Превет ", Edit.Difference("Превет ", "Привет "));
             bool allowed = true;
             using (var box = new TextBox { Multiline = true, WordWrap = false, Text = finished })
             {

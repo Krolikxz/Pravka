@@ -157,7 +157,10 @@ namespace Pravka
             {
                 char start = open[i];
                 char close = start == '[' ? ']' : start == '<' ? '>' : ClosingQuote(start);
-                if (prefix.IndexOf(start) >= 0 && document.IndexOf(close, caret) >= 0)
+                // A reference definition can have a parenthesized title
+                // extending beyond the line containing the complete label.
+                if (prefix.IndexOf(start) >= 0 && (document.IndexOf(close, caret) >= 0 ||
+                    (start == '[' && document.IndexOf(')', caret) >= 0)))
                     return new TextProtection(document).At(caret - 1);
             }
             return false;
