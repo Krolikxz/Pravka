@@ -52,7 +52,7 @@ namespace Pravka
             count = tokens.Length;
         }
 
-        internal static SentenceReport Analyze(string text, Settings settings, out bool statement)
+        internal static SentenceReport Analyze(string text, Settings settings, out bool statement, bool explain = false)
         {
             statement = false;
             if (text.Length > Snapshot.SentenceLimit || !Sentence.IsMatch(text) || !Marker.IsMatch(text)) return null;
@@ -65,7 +65,12 @@ namespace Pravka
                 if (!word.NormalCase || (word.Forms.Length == 0 && !DomainLexicon.IsNoun(word.Lower))) return null;
                 tokens.Add(word);
             }
-            return new ClausePunctuation(text, tokens.ToArray()).Parse(out statement);
+            var syntax = new ClausePunctuation(text, tokens.ToArray());
+            var report = syntax.Parse(out statement);
+            if (report == null) return null;
+            if (!explain && !settings.Punctuation) report.Suggestion = null;
+            if (explain || (settings.Spelling && settings.Syntax)) syntax.ReportedAgreement(report, settings);
+            return report;
         }
 
         private string At(int i) { return i < 0 || i >= count ? "" : words[i].Lower; }

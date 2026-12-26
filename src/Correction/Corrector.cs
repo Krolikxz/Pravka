@@ -457,6 +457,7 @@ namespace Pravka
         {
             converted = false;
             if (String.IsNullOrEmpty(text)) return text;
+            string originalText = text;
             var protection = new TextProtection(text);
             if (settings.Layout)
             {
@@ -552,8 +553,16 @@ namespace Pravka
             bool doubleSpace = finish && !whole && settings.DoubleSpace && Regex.IsMatch(result, @"\S[ \u00a0]{2}\z");
             bool statement = false;
             if ((settings.Punctuation || (settings.Spelling && settings.Syntax)) && (whole || processedLast))
+            {
+                string local = result;
                 result = SentenceSyntax.Apply(result, settings, whole, startsAtBeginning, doubleSpace, out statement,
                     allowLong, trace);
+                // A shortened word can make a distant comma appear to fit
+                // the edit limit. Verify against the original caret snapshot.
+                if (!whole && originalText != local && local != result &&
+                    (allowLong ? Edit.SentenceDifference(originalText, result) : Edit.Difference(originalText, result)) == null &&
+                    Edit.Difference(originalText, local) != null) result = local;
+            }
             if (!finish || (!whole && !doubleSpace)) return result;
             string final = Finish(result, doubleSpace, statement);
             if (trace != null) trace.Replace(0, result, final, ReviewTrace.Rule.Punctuation);

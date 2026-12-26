@@ -20,7 +20,7 @@ namespace Pravka
 
     internal sealed class SentenceReport
     {
-        internal string Text, Suggestion, Note;
+        internal string Text, Suggestion, Note, PunctuationOnly;
         internal readonly List<SyntaxLink> Links = new List<SyntaxLink>();
     }
 
@@ -44,6 +44,7 @@ namespace Pravka
             if (limit == 0 || (!whole && !doubleSpace && Array.IndexOf(Stops, text[limit - 1]) < 0)) return text;
             var protection = new TextProtection(text);
             StringBuilder output = null;
+            string punctuationOnly = null;
             int consumed = 0;
             for (int pos = 0; pos < limit; )
             {
@@ -66,11 +67,15 @@ namespace Pravka
                     protection.At(end - 1)) continue;
                 string fragment = text.Substring(start, end - start);
                 bool declarative = false;
-                var report = settings.Punctuation ? ClausePunctuation.Analyze(fragment, settings, out declarative) : null;
+                bool checkParts = settings.Punctuation || (settings.Spelling && settings.Syntax &&
+                    fragment.IndexOf("что", StringComparison.OrdinalIgnoreCase) >= 0);
+                var report = checkParts ? ClausePunctuation.Analyze(fragment, settings, out declarative) : null;
                 if (end == limit) statement = declarative;
                 if (report == null && settings.Spelling && settings.Syntax && Simple.IsMatch(fragment))
                     report = Analyze(fragment, settings);
                 if (report == null || report.Suggestion == null) continue;
+                if (!whole && report.PunctuationOnly != null)
+                    punctuationOnly = text.Substring(0, start) + report.PunctuationOnly + text.Substring(end);
                 if (output == null) output = new StringBuilder(text.Length);
                 output.Append(text, consumed, start - consumed);
                 if (trace != null) trace.Sentence(output.Length, report);
@@ -80,6 +85,9 @@ namespace Pravka
             if (output == null) return text;
             string result = output.Append(text, consumed, text.Length - consumed).ToString();
             if (whole) return result;
+            // A word replacement must fit the normal short edit. Keep the
+            // previously supported commas when a combined edit is too long.
+            if (punctuationOnly != null && Edit.Difference(text, result) == null) result = punctuationOnly;
             var edit = allowLong ? Edit.SentenceDifference(text, result) : Edit.Difference(text, result);
             return edit == null ? text : result;
         }
@@ -88,7 +96,7 @@ namespace Pravka
         {
             text = (text ?? "").Trim();
             bool statement;
-            var punctuation = ClausePunctuation.Analyze(text, settings, out statement);
+            var punctuation = ClausePunctuation.Analyze(text, settings, out statement, true);
             if (punctuation != null) return punctuation;
             if (text.Length > Snapshot.SentenceLimit)
                 return new SentenceReport { Text = text, Note = "Длина предложения превышает " +
@@ -98,6 +106,18 @@ namespace Pravka
                     "Не удалось уверенно определить связи. Для проверки запятых выберите предложение " +
                     "до 128 слов, для проверки согласования — до 24 слов." };
             return Analyze(text, settings);
+        }
+
+        // Only an inflected word is new. Rescanning the whole sentence
+        // could reapply a personal change the user just undid.
+        internal static string ResolveForm(SyntaxWord word, Settings settings, List<string> reasons)
+        {
+            if (!settings.Spelling || settings.Replacements == PersonalReplacements.Empty) return word.Replacement;
+            if (settings.Replacements.IsTarget(word.Lower)) return null;
+            string replacement = Corrector.PersonalWord(word.Replacement, settings);
+            if (replacement != word.Replacement)
+                reasons.Add("Личный словарь заменяет «" + word.Replacement + "» на «" + replacement + "».");
+            return replacement;
         }
 
         private static SentenceReport Analyze(string text, Settings settings)
@@ -128,22 +148,13 @@ namespace Pravka
             var result = new StringBuilder(text);
             foreach (var token in tokens)
                 report.Links.Add(new SyntaxLink(token.Role, token.Text, token.Detail));
-            bool personal = settings.Spelling && settings.Replacements != PersonalReplacements.Empty;
             bool kept = false;
             for (int i = tokens.Count - 1; i >= 0; i--)
             {
                 var t = tokens[i];
                 if (t.Replacement == null) continue;
-                // Only an inflected word is new. Rescanning the whole sentence
-                // could reapply a personal change the user just undid.
-                if (personal && settings.Replacements.IsTarget(t.Lower))
-                {
-                    kept = true;
-                    continue;
-                }
-                string replacement = personal ? Corrector.PersonalWord(t.Replacement, settings) : t.Replacement;
-                if (replacement != t.Replacement)
-                    clause.Reasons.Add("Личный словарь заменяет «" + t.Replacement + "» на «" + replacement + "».");
+                string replacement = ResolveForm(t, settings, clause.Reasons);
+                if (replacement == null) { kept = true; continue; }
                 result.Remove(t.Start, t.Text.Length).Insert(t.Start, replacement);
             }
             if (clause.Reasons.Count > 0)

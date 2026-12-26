@@ -37,8 +37,49 @@ namespace Pravka
             }
         }
 
+        private static void CombinedSentenceEdits()
+        {
+            // Both the original and the new suffix must fit into 56 characters.
+            const string fits = "Я знаю что вы автоматически проверяет электронные документы.";
+            const string fixedBoth = "Я знаю, что вы автоматически проверяете электронные документы.";
+            Equal(54, fits.Length - "Я знаю".Length, "combined edit source");
+            Equal(56, fixedBoth.Length - "Я знаю".Length, "combined edit target");
+            Live(fits, fixedBoth);
+            Equal(fixedBoth, Preview(fits, defaults), "short combined edit");
+
+            const string edge = "Я знаю что вы автоматически обрабатывает персональные данные.";
+            const string onlyComma = "Я знаю, что вы автоматически обрабатывает персональные данные.";
+            const string fixedEdge = "Я знаю, что вы автоматически обрабатываете персональные данные.";
+            Equal(null, Edit.SentenceDifference(edge, fixedEdge), "cannot extend verb replacement");
+            Live(edge, onlyComma);
+            Equal(onlyComma, Preview(edge, defaults), "ordinary comma survives");
+            Equal(fixedEdge, Preview(onlyComma, defaults), "word alone still fits");
+            Full(edge, fixedEdge);
+            foreach (string tail in new[] { ". ", "… ", "?!", "  ", "\u00a0 " })
+            {
+                string original = edge.TrimEnd('.') + tail;
+                string expected = onlyComma.TrimEnd('.') + (Edit.Space(tail[0]) ? ". " : tail);
+                string output = Preview(original, defaults);
+                Equal(expected, output, "punctuation fallback with tail " + tail);
+                var change = Edit.SentenceDifference(original, output);
+                Equal(true, change != null && change.LongPunctuation, "long edit contains only punctuation");
+                Equal(1, change.CommaOffsets.Length, "one inserted comma");
+            }
+
+            // The spelling pass shrinks the final word by two characters.
+            // The original suffix, not the intermediate one, governs safety.
+            const string typo = "Я знаю что сотрудники тоже знают наш новый электронный адрессс.";
+            const string local = "Я знаю что сотрудники тоже знают наш новый электронный адрес.";
+            const string complete = "Я знаю, что сотрудники тоже знают наш новый электронный адрес.";
+            Equal(null, Edit.SentenceDifference(typo, complete), "oversized combined edit");
+            Live(typo, local);
+            Equal(local, Preview(typo, defaults), "keep the short spelling edit");
+            Full(typo, complete);
+        }
+
         private static void ExternalSentenceChecks()
         {
+            CombinedSentenceEdits();
             string input = LongSentence.Replace(",", "");
             foreach (char delimiter in ".!?…")
             {

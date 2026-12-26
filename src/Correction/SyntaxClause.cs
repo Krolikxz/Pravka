@@ -13,7 +13,13 @@ namespace Pravka
             "большинство меньшинство часть ряд пара половина множество группа масса количество десяток сотня");
         private static readonly HashSet<string> Measures = Words(
             "миг момент секунда минута час сутки день ночь утро вечер неделя месяц год век квартал полугодие " +
-            "весна лето осень зима период срок время метр километр шаг путь круг раз");
+            "весна лето осень зима период срок время метр километр шаг путь круг раз " +
+            "полгода полмесяца полдня полчаса полминуты полпути выходной праздник каникулы семестр " +
+            "понедельник вторник среда четверг пятница суббота воскресенье " +
+            "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь");
+        private static readonly HashSet<string> QuantityVerbs = Words(
+            "прибавиться прибавляться убавиться убавляться остаться оставаться хватить хватать " +
+            "доставать стать становиться требоваться потребоваться накопиться накопляться");
         private static readonly HashSet<string> Adverbs = Words(
             "сегодня завтра вчера сейчас потом уже скоро часто иногда всегда снова быстро медленно хорошо плохо " +
             "вместе здесь там исправно стабильно успешно автоматически вовремя недавно правильно обычно ежедневно домой " +
@@ -54,7 +60,8 @@ namespace Pravka
         private static MorphReading Noun(SyntaxWord word, string grammaticalCase)
         {
             var forms = word.Forms.Where(f => f.Has("NOUN") && f.Has(grammaticalCase) && !f.Proper &&
-                !f.Has("Fixd") && !f.Has("ms-f") && !f.Has("Ms-f")).ToArray();
+                !f.Has("Fixd") && ((!f.Has("ms-f") && !f.Has("Ms-f")) ||
+                    (grammaticalCase == "nomn" && f.Has("plur")))).ToArray();
             if (forms.Length == 0) return null;
             var first = forms[0];
             if (forms.Any(f => f.Lemma != first.Lemma || Gender(f) != Gender(first) ||
@@ -223,7 +230,7 @@ namespace Pravka
             return true;
         }
 
-        internal bool Parse()
+        internal bool Parse(bool reported = false)
         {
             if (At("согласно"))
             {
@@ -239,7 +246,8 @@ namespace Pravka
             bool pronoun = Pronouns.Contains(head.Lower);
             var subject = pronoun ? head.Forms.FirstOrDefault(f => f.Has("NPRO") && f.Has("nomn")) : Noun(head, "nomn");
             if (subject == null || Collective.Contains(subject.Lemma) ||
-                (!pronoun && head.Forms.Any(f => f.Has("ADVB") || f.Has("VERB") || f.Has("PREP") || f.Has("PRED"))))
+                (!pronoun && head.Forms.Any(f => f.Has("ADVB") || f.Has("VERB") || f.Has("PREP") || f.Has("PRED") ||
+                    f.Has("PRCL") || f.Has("CONJ") || (reported && (!f.Has("NOUN") || !f.Has("nomn") || f.Proper)))))
                 return false;
             if (modifier != null && !Attribute(modifier, head, subject)) return false;
             if (End)
@@ -269,11 +277,19 @@ namespace Pravka
             var finite = predicate.Forms.Where(f => (f.Has("VERB") && f.Has("indc") && !f.Has("Impe")) ||
                 f.Has("ADJS") || f.Has("PRTS")).ToArray();
             if (finite.Length == 0) return false;
+            // «Работы прибавилось» has a genitive, not a plural subject.
+            if (!pronoun && head.Forms.Any(f => f.Has("gent")) &&
+                finite.Any(f => f.Has("sing") && QuantityVerbs.Contains(f.Lemma))) return false;
             if (!End && Current.Forms.Any(f => f.Has("INFN")) && finite.Any(f => f.Has("VERB") && Auxiliary.Contains(f.Lemma)))
                 finite = finite.Where(f => f.Has("VERB") && Auxiliary.Contains(f.Lemma)).ToArray();
             // «Сервер перезагрузили» and «Книги читают» may start with
             // an object. Do not silently force subject-first word order.
-            if (!pronoun && head.Forms.Any(f => f.Has("accs")) && finite.Any(f => f.Has("tran") && f.Has("VERB")))
+            // In «Проект будут проверять» the infinitive, not the auxiliary,
+            // takes the accusative object. Allow intervening adverbs.
+            if (!pronoun && head.Forms.Any(f => f.Has("accs")) &&
+                (finite.Any(f => f.Has("tran") && f.Has("VERB")) ||
+                (finite.Any(f => Auxiliary.Contains(f.Lemma)) &&
+                    words.Skip(pos).Any(w => w.Forms.Any(f => f.Has("INFN") && f.Has("tran"))))))
             {
                 Reason = "«" + head.Text + "» может быть подлежащим или дополнением. Для выбора не хватает контекста.";
                 return false;
